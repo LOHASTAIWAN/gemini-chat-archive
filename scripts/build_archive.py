@@ -23,6 +23,7 @@ import datetime as dt
 import gzip
 import hashlib
 import html as html_lib
+import io
 import json
 import os
 import re
@@ -31,7 +32,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tarfile
 import urllib.parse
+import zipfile
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -123,8 +126,56 @@ def parse_timestamp(val: Any) -> dt.datetime | None:
     except ValueError:
         pass
 
-    # Chinese date format e.g., 2025年12月27日 or 2026/12/20 21:30
-    m = re.search(r"(\d{4})[年/\-.](\d{1,2})[月/\-.](\d{1,2})日?(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?", s)
+    # Traditional Chinese Takeout format: 2026年12月27日 下午9:45:12 [CST] / 上午12:05:00
+    m_zh = re.search(
+        r"(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*(上午|下午|凌晨|中午|晚上)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?",
+        s,
+    )
+    if m_zh:
+        y, mo, d = int(m_zh.group(1)), int(m_zh.group(2)), int(m_zh.group(3))
+        ampm = m_zh.group(4) or ""
+        hh = int(m_zh.group(5) or 12)
+        mm = int(m_zh.group(6) or 0)
+        ss = int(m_zh.group(7) or 0)
+        if ampm in ("下午", "晚上") and hh < 12:
+            hh += 12
+        elif ampm in ("上午", "凌晨") and hh == 12:
+            hh = 0
+        try:
+            return dt.datetime(y, mo, d, hh, mm, ss, tzinfo=TZ_TAIPEI)
+        except ValueError:
+            return None
+
+    # English Google Takeout format: Dec 27, 2026, 9:45:12 PM CST / Jan 3, 2026, 8:10:00 AM UTC
+    m_en = re.search(
+        r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(\d{1,2}),\s+(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?\s*([A-Z]{2,5}|GMT[+-]\d{1,2}|UTC)?",
+        s,
+        flags=re.I,
+    )
+    if m_en:
+        mon_map = {
+            "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+            "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+        }
+        mo = mon_map[m_en.group(1).lower()[:3]]
+        d, y = int(m_en.group(2)), int(m_en.group(3))
+        hh = int(m_en.group(4))
+        mm = int(m_en.group(5))
+        ss = int(m_en.group(6) or 0)
+        ampm = (m_en.group(7) or "").upper()
+        tz_tok = (m_en.group(8) or "").upper()
+        if ampm == "PM" and hh < 12:
+            hh += 12
+        elif ampm == "AM" and hh == 12:
+            hh = 0
+        tz = dt.timezone.utc if tz_tok == "UTC" else TZ_TAIPEI
+        try:
+            return dt.datetime(y, mo, d, hh, mm, ss, tzinfo=tz).astimezone(TZ_TAIPEI)
+        except ValueError:
+            return None
+
+    # Numeric date format: 2026/12/20 21:30 or 2026-12-20
+    m = re.search(r"(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?", s)
     if m:
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
         hh = int(m.group(4) or 12)
@@ -450,66 +501,62 @@ def load_antigravity_sqlite(
 # Gemini Web / Voice Exports & Google Takeout Parsers
 # ---------------------------------------------------------------------------
 
-def parse_takeout_html(path: Path) -> list[dict[str, Any]]:
-    """Parse Google Takeout My Activity/Gemini Apps/MyActivity.html."""
-    raw = path.read_text(encoding="utf-8", errors="ignore")
-    # Each activity entry is wrapped in outer-cell / content-cell divs
-    blocks = re.split(r'<div class="outer-cell[^"]*">', raw)
+def _group_takeout_entries(entries: list[tuple[dt.datetime, str, str]], session_gap_minutes: int = 45) -> list[dict[str, Any]]:
+    """Group chronologically close Takeout Q&A entries (<= session_gap_minutes on same day) into clean conversations."""
+    if not entries:
+        return []
+    entries.sort(key=lambda x: x[0])
+
+    sessions: list[list[tuple[dt.datetime, str, str]]] = []
+    for item in entries:
+        ts_dt = item[0]
+        if not sessions:
+            sessions.append([item])
+            continue
+        prev_ts = sessions[-1][-1][0]
+        same_day = prev_ts.strftime("%Y-%m-%d") == ts_dt.strftime("%Y-%m-%d")
+        gap_min = (ts_dt - prev_ts).total_seconds() / 60.0
+        if same_day and gap_min <= session_gap_minutes and len(sessions[-1]) < 40:
+            sessions[-1].append(item)
+        else:
+            sessions.append([item])
+
     records: list[dict[str, Any]] = []
-    for idx, blk in enumerate(blocks[1:], start=1):
-        text_only = re.sub(r"<br\s*/?>", "\n", blk, flags=re.I)
-        text_only = re.sub(r"</p>|</div>|</li>|</h\d>", "\n", text_only, flags=re.I)
-        text_only = html_lib.unescape(re.sub(r"<[^>]+>", "", text_only))
-        lines = [ln.strip() for ln in text_only.splitlines() if ln.strip()]
-        if not lines:
-            continue
-
-        # Locate timestamp line
-        ts_dt: dt.datetime | None = None
-        for ln in lines:
-            cand = parse_timestamp(ln)
-            if cand:
-                ts_dt = cand
-                break
-        if ts_dt is None:
-            ts_dt = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=TZ_TAIPEI)
-
-        # Prompted text typically follows "Prompted " or "已提示 "
-        prompt = ""
-        reply_lines: list[str] = []
-        for ln in lines:
-            if ln.startswith(("Prompted ", "已提示 ", "已提問 ")):
-                prompt = re.sub(r"^(Prompted |已提示 |已提問 )", "", ln).strip()
-            elif ln in ("Gemini Apps", "Gemini 應用程式", "Products:", "產品："):
-                continue
-            elif parse_timestamp(ln):
-                continue
-            else:
-                reply_lines.append(ln)
-
-        reply = clean_text("\n".join(reply_lines), max_chars=16_000)
-        if not prompt and not reply:
-            continue
-
-        title = (prompt or reply.splitlines()[0])[:72]
+    for sess in sessions:
+        first_dt = sess[0][0]
+        last_dt = sess[-1][0]
         messages: list[dict[str, Any]] = []
-        if prompt:
-            messages.append({"role": "user", "time": ts_dt.strftime("%H:%M"), "at": ts_dt.isoformat(), "text": clean_text(prompt, 6_000)})
-        if reply:
-            messages.append({"role": "assistant", "time": ts_dt.strftime("%H:%M"), "at": ts_dt.isoformat(), "text": reply})
+        first_prompt = ""
+        for ts_dt, prompt, reply in sess:
+            t_str = ts_dt.strftime("%H:%M")
+            iso_str = ts_dt.isoformat()
+            if prompt:
+                if not first_prompt:
+                    first_prompt = prompt
+                messages.append({"role": "user", "time": t_str, "at": iso_str, "text": clean_text(prompt, 6_000)})
+            if reply:
+                messages.append({"role": "assistant", "time": t_str, "at": iso_str, "text": clean_text(reply, 16_000)})
 
-        h = hashlib.sha256(f"{ts_dt.isoformat()}:{title}:{idx}".encode("utf-8")).hexdigest()[:12]
-        summary = make_summary(title, reply, messages)
+        if not messages:
+            continue
+
+        raw_title = first_prompt or messages[0]["text"].splitlines()[0]
+        title = re.sub(r"\s+", " ", raw_title).strip()[:76]
+        if len(raw_title.strip()) > 76:
+            title += "…"
+
+        h = hashlib.sha256(f"{first_dt.strftime('%Y-%m-%dT%H:%M')}:{title}".encode("utf-8")).hexdigest()[:14]
+        summary = make_summary(title, messages[0]["text"], messages)
         records.append(
             build_record(
                 rec_id=f"takeout:{h}",
                 source="takeout",
                 source_label="Gemini Takeout",
                 title=title,
-                project="Gemini 網頁歷史",
+                project="Gemini Takeout 歸檔",
                 category=classify_category(title, "Gemini", summary),
-                created_dt=ts_dt,
-                updated_dt=ts_dt,
+                created_dt=first_dt,
+                updated_dt=last_dt,
                 step_count=len(messages),
                 messages=messages,
                 summary=summary,
@@ -518,53 +565,153 @@ def parse_takeout_html(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def parse_takeout_json(path: Path) -> list[dict[str, Any]]:
-    """Parse Google Takeout Gemini Apps MyActivity.json."""
+def parse_takeout_html_text(raw: str, fallback_dt: dt.datetime | None = None) -> list[dict[str, Any]]:
+    """Parse Google Takeout My Activity/Gemini Apps/MyActivity.html or 我的活動.html."""
+    blocks = re.split(r'<div class="outer-cell[^"]*">', raw)
+    entries: list[tuple[dt.datetime, str, str]] = []
+    skip_exact = {
+        "Gemini Apps", "Gemini 應用程式", "Products:", "產品：", "產品:",
+        "Why is this here?", "為何會顯示這項資訊？", "Details:", "詳細資料：",
+        "This activity was saved to your Google Account because the following settings were on: Gemini Apps Activity.",
+    }
+    prompt_prefix_re = re.compile(r"^(?:Prompted|已提示|已提問|已送出提示|對 Gemini 說)\s*[:：]?\s*")
+
+    for blk in blocks[1:]:
+        text_only = re.sub(r"<br\s*/?>", "\n", blk, flags=re.I)
+        text_only = re.sub(r"</p>|</div>|</li>|</h\d>", "\n", text_only, flags=re.I)
+        text_only = html_lib.unescape(re.sub(r"<[^>]+>", "", text_only))
+        lines = [ln.strip() for ln in text_only.splitlines() if ln.strip()]
+        if not lines:
+            continue
+
+        ts_dt: dt.datetime | None = None
+        for ln in lines:
+            cand = parse_timestamp(ln)
+            if cand:
+                ts_dt = cand
+                break
+        if ts_dt is None:
+            ts_dt = fallback_dt or now_taipei()
+
+        prompt = ""
+        reply_lines: list[str] = []
+        for ln in lines:
+            if ln in skip_exact or ln.startswith("這項活動已儲存至您的 Google 帳戶"):
+                continue
+            if not prompt and prompt_prefix_re.match(ln):
+                prompt = prompt_prefix_re.sub("", ln).strip()
+            elif parse_timestamp(ln) and len(ln) <= 48:
+                continue
+            else:
+                reply_lines.append(ln)
+
+        reply = clean_text("\n".join(reply_lines), max_chars=16_000)
+        if not prompt and not reply:
+            continue
+        entries.append((ts_dt, prompt, reply))
+
+    return _group_takeout_entries(entries)
+
+
+def parse_takeout_html(path: Path) -> list[dict[str, Any]]:
+    raw = path.read_text(encoding="utf-8", errors="ignore")
+    fallback_dt = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=TZ_TAIPEI)
+    return parse_takeout_html_text(raw, fallback_dt=fallback_dt)
+
+
+def parse_takeout_json_text(raw: str, fallback_dt: dt.datetime | None = None) -> list[dict[str, Any]]:
+    """Parse Google Takeout Gemini Apps MyActivity.json / 我的活動.json."""
     try:
-        items = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+        items = json.loads(raw)
     except Exception:
         return []
     if not isinstance(items, list):
         return []
-    records: list[dict[str, Any]] = []
-    for idx, item in enumerate(items):
+    entries: list[tuple[dt.datetime, str, str]] = []
+    prompt_prefix_re = re.compile(r"^(?:Prompted|已提示|已提問|已送出提示)\s*[:：]?\s*")
+    for item in items:
         if not isinstance(item, dict):
             continue
-        ts_dt = parse_timestamp(item.get("time")) or dt.datetime.fromtimestamp(path.stat().st_mtime, tz=TZ_TAIPEI)
+        ts_dt = parse_timestamp(item.get("time")) or fallback_dt or now_taipei()
         raw_title = str(item.get("title") or "").strip()
-        prompt = re.sub(r"^(Prompted |已提示 |已提問 )", "", raw_title).strip()
+        prompt = prompt_prefix_re.sub("", raw_title).strip()
         safe_html = ""
         for blk in item.get("safeHtmlItem", []) or []:
             if isinstance(blk, dict) and blk.get("html"):
                 clean_h = re.sub(r"<br\s*/?>", "\n", blk["html"], flags=re.I)
+                clean_h = re.sub(r"</p>|</div>|</li>|</h\d>", "\n", clean_h, flags=re.I)
                 clean_h = html_lib.unescape(re.sub(r"<[^>]+>", "", clean_h))
                 safe_html += "\n" + clean_h
         reply = clean_text(safe_html, max_chars=16_000)
         if not prompt and not reply:
             continue
-        title = (prompt or reply.splitlines()[0])[:72]
-        messages = []
-        if prompt:
-            messages.append({"role": "user", "time": ts_dt.strftime("%H:%M"), "at": ts_dt.isoformat(), "text": clean_text(prompt, 6_000)})
-        if reply:
-            messages.append({"role": "assistant", "time": ts_dt.strftime("%H:%M"), "at": ts_dt.isoformat(), "text": reply})
-        h = hashlib.sha256(f"{ts_dt.isoformat()}:{title}:{idx}".encode("utf-8")).hexdigest()[:12]
-        summary = make_summary(title, reply, messages)
-        records.append(
-            build_record(
-                rec_id=f"takeout:{h}",
-                source="takeout",
-                source_label="Gemini Takeout",
-                title=title,
-                project="Gemini 網頁歷史",
-                category=classify_category(title, "Gemini", summary),
-                created_dt=ts_dt,
-                updated_dt=ts_dt,
-                step_count=len(messages),
-                messages=messages,
-                summary=summary,
-            )
-        )
+        entries.append((ts_dt, prompt, reply))
+    return _group_takeout_entries(entries)
+
+
+def parse_takeout_json(path: Path) -> list[dict[str, Any]]:
+    raw = path.read_text(encoding="utf-8", errors="ignore")
+    fallback_dt = dt.datetime.fromtimestamp(path.stat().st_mtime, tz=TZ_TAIPEI)
+    return parse_takeout_json_text(raw, fallback_dt=fallback_dt)
+
+
+def _is_gemini_takeout_member(member_name: str) -> str | None:
+    """Return 'html' or 'json' if an archive member path is a Gemini Takeout activity file."""
+    norm = member_name.replace("\\", "/").lower()
+    if norm.endswith("/"):
+        return None
+    has_gemini_hint = any(k in norm for k in ("gemini", "bard", "myactivity", "我的活動"))
+    if not has_gemini_hint:
+        return None
+    # If inside My Activity / 我的活動, require Gemini/Bard subfolder so we don't ingest YouTube/Maps activity
+    if ("my activity/" in norm or "我的活動/" in norm) and not any(k in norm for k in ("gemini", "bard")):
+        return None
+    if norm.endswith(".html") or norm.endswith(".htm"):
+        return "html"
+    if norm.endswith(".json"):
+        return "json"
+    return None
+
+
+def parse_takeout_archive(archive_path: Path) -> list[dict[str, Any]]:
+    """Directly extract & parse Gemini Apps activity from a Google Takeout .zip or .tgz/.tar.gz archive."""
+    records: list[dict[str, Any]] = []
+    fallback_dt = dt.datetime.fromtimestamp(archive_path.stat().st_mtime, tz=TZ_TAIPEI)
+    low = archive_path.name.lower()
+
+    if low.endswith(".zip"):
+        try:
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                for info in zf.infolist():
+                    kind = _is_gemini_takeout_member(info.filename)
+                    if not kind:
+                        continue
+                    raw = zf.read(info.filename).decode("utf-8", errors="ignore")
+                    recs = parse_takeout_html_text(raw, fallback_dt) if kind == "html" else parse_takeout_json_text(raw, fallback_dt)
+                    print(f"[takeout-zip] Parsed {len(recs)} sessions from {archive_path.name} :: {info.filename}")
+                    records.extend(recs)
+        except Exception as exc:
+            print(f"[warn] Could not read zip archive {archive_path.name}: {exc}")
+
+    elif low.endswith((".tgz", ".tar.gz")):
+        try:
+            with tarfile.open(archive_path, "r:gz") as tf:
+                for member in tf.getmembers():
+                    if not member.isfile():
+                        continue
+                    kind = _is_gemini_takeout_member(member.name)
+                    if not kind:
+                        continue
+                    fobj = tf.extractfile(member)
+                    if not fobj:
+                        continue
+                    raw = fobj.read().decode("utf-8", errors="ignore")
+                    recs = parse_takeout_html_text(raw, fallback_dt) if kind == "html" else parse_takeout_json_text(raw, fallback_dt)
+                    print(f"[takeout-tgz] Parsed {len(recs)} sessions from {archive_path.name} :: {member.name}")
+                    records.extend(recs)
+        except Exception as exc:
+            print(f"[warn] Could not read tar archive {archive_path.name}: {exc}")
+
     return records
 
 
@@ -584,7 +731,6 @@ def parse_markdown_or_text_export(path: Path) -> dict[str, Any] | None:
 
     file_id = str(meta.get("id") or hashlib.sha256(path.name.encode("utf-8")).hexdigest()[:16])
     raw_name = str(meta.get("name") or path.stem).strip()
-    # Clean overly long filename titles (Gemini often uses entire voice prompt as Doc name)
     first_line_name = re.sub(r"\s+", " ", raw_name).strip()
     title = first_line_name[:78] + ("…" if len(first_line_name) > 78 else "")
 
@@ -600,12 +746,10 @@ def parse_markdown_or_text_export(path: Path) -> dict[str, Any] | None:
     source = "gemini_voice" if is_voice else "gemini_web"
     source_label = "Gemini 語音對話" if is_voice else "Gemini 網頁匯出"
 
-    # Build turns: if Doc name looks like a user question, treat it as user turn + body as assistant reply
     messages: list[dict[str, Any]] = []
     time_str = updated_dt.strftime("%H:%M")
     iso_str = updated_dt.isoformat()
 
-    # Check if markdown already contains explicit User/Gemini markers
     turn_matches = list(
         re.finditer(
             r"(?m)^(?:#{1,3}\s*)?(?:\*\*)?(You|User|我|提問|Gemini|Assistant|AI)(?:\*\*)?\s*[:：]\s*",
@@ -652,9 +796,11 @@ def load_gemini_export_dir(export_dir: Path) -> list[dict[str, Any]]:
         if not p.is_file() or p.name.endswith(".meta.json"):
             continue
         low = p.name.lower()
-        if low.endswith(".html") and ("activity" in low or "gemini" in low):
+        if low.endswith((".zip", ".tgz", ".tar.gz")):
+            records.extend(parse_takeout_archive(p))
+        elif low.endswith((".html", ".htm")) and any(k in low for k in ("activity", "我的活動", "gemini")):
             records.extend(parse_takeout_html(p))
-        elif low.endswith(".json") and ("activity" in low or "takeout" in low):
+        elif low.endswith(".json") and any(k in low for k in ("activity", "我的活動", "takeout", "gemini")):
             records.extend(parse_takeout_json(p))
         elif low.endswith((".md", ".txt")):
             rec = parse_markdown_or_text_export(p)
@@ -664,7 +810,7 @@ def load_gemini_export_dir(export_dir: Path) -> list[dict[str, Any]]:
 
 
 def load_gas_payload(payload_path: Path) -> list[dict[str, Any]]:
-    """Load structured JSON payload posted by Google Apps Script bridge."""
+    """Load structured JSON payload posted by Google Apps Script bridge (Docs + Takeout HTML/JSON)."""
     if not payload_path or not payload_path.exists():
         return []
     data = json.loads(payload_path.read_text(encoding="utf-8"))
@@ -673,9 +819,21 @@ def load_gas_payload(payload_path: Path) -> list[dict[str, Any]]:
     for item in items:
         if not isinstance(item, dict):
             continue
+        kind = str(item.get("kind") or "doc").lower()
+        raw_content = str(item.get("content") or "")
+        if not raw_content.strip():
+            continue
+
+        if kind == "takeout_html":
+            records.extend(parse_takeout_html_text(raw_content, fallback_dt=parse_timestamp(item.get("modifiedTime"))))
+            continue
+        if kind == "takeout_json":
+            records.extend(parse_takeout_json_text(raw_content, fallback_dt=parse_timestamp(item.get("modifiedTime"))))
+            continue
+
         fid = str(item.get("id") or "")
         name = str(item.get("name") or "未命名對話").strip()
-        content = clean_text(str(item.get("content") or ""), max_chars=20_000)
+        content = clean_text(raw_content, max_chars=20_000)
         if not fid or not content:
             continue
         created_dt = parse_timestamp(item.get("createdTime")) or parse_timestamp(item.get("modifiedTime")) or now_taipei()
@@ -1019,7 +1177,41 @@ const { webcrypto } = require('crypto');
     except Exception:
         failed = True
     assert failed, "Wrong password unexpectedly succeeded!"
-    print("[self-test] ALL CHECKS PASSED (Python + WebCrypto AES-256-GCM + wrong-password rejection).")
+
+    # Verify Google Takeout ZIP parsing (Traditional Chinese HTML + English JSON + session grouping)
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmpd:
+        zpath = Path(tmpd) / "takeout-20261228T140000Z-001.zip"
+        zh_html = (
+            '<div class="outer-cell"><div class="content-cell">'
+            '已提示 幫我整理明天九年級資訊科技課教案<br>'
+            '2026年12月27日 下午9:45:12 CST<br>'
+            '好的，以下是九年級資訊科技課三段式教案大綱。</div></div>'
+            '<div class="outer-cell"><div class="content-cell">'
+            '已提示 請再補上隨堂測驗三題<br>'
+            '2026年12月27日 下午9:58:30 CST<br>'
+            '已補上三題單選題與詳解！</div></div>'
+        )
+        en_json = json.dumps([
+            {
+                "title": "Prompted Summarize Taiwan AI education policy",
+                "time": "2026-12-26T13:15:00.000Z",
+                "safeHtmlItem": [{"html": "<p>Here is the structured summary.</p>"}],
+            }
+        ], ensure_ascii=False)
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr("Takeout/我的活動/Gemini 應用程式/我的活動.html", zh_html)
+            zf.writestr("Takeout/My Activity/Gemini Apps/MyActivity.json", en_json)
+            zf.writestr("Takeout/我的活動/YouTube/我的活動.html", "<div class='outer-cell'>Ignored YT</div>")
+        parsed_recs = parse_takeout_archive(zpath)
+        assert len(parsed_recs) == 2, f"Expected 2 grouped Takeout sessions, got {len(parsed_recs)}"
+        zh_rec = [r for r in parsed_recs if r["date"] == "2026-12-27"][0]
+        assert zh_rec["time"] == "21:58" and zh_rec["turn_count"] == 4, f"Unexpected zh Takeout record: {zh_rec}"
+        en_rec = [r for r in parsed_recs if r["date"] == "2026-12-26"][0]
+        assert en_rec["time"] == "21:15" and en_rec["turn_count"] == 2, f"Unexpected en Takeout record: {en_rec}"
+        print("[self-test] Takeout ZIP (zh-TW HTML session grouping + EN JSON + non-Gemini filtering) verified OK!")
+
+    print("[self-test] ALL CHECKS PASSED (Python + WebCrypto AES-256-GCM + Takeout ZIP + wrong-password rejection).")
     return 0
 
 
@@ -1027,7 +1219,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build encrypted Gemini & Antigravity conversation archive.")
     parser.add_argument("--antigravity-db", type=Path, default=None, help="Path to conversation_summaries.db")
     parser.add_argument("--conversations-dir", type=Path, default=None, help="Path to conversations/*.db folder")
-    parser.add_argument("--gemini-dir", type=Path, default=None, help="Path to Gemini Web/Voice exports & Takeout folder")
+    parser.add_argument("--gemini-dir", type=Path, default=None, help="Path to Gemini Web/Voice exports folder")
+    parser.add_argument("--takeout-dir", type=Path, action="append", default=[], help="Path(s) to Google Takeout ZIP/TGZ/HTML/JSON folder(s)")
     parser.add_argument("--gas-payload", type=Path, default=None, help="Path to JSON payload from GAS bridge")
     parser.add_argument("--output-dir", type=Path, default=Path("data"), help="Output directory (default: data)")
     parser.add_argument("--password", type=str, default=None, help="Encryption passphrase (or env ARCHIVE_PASSWORD)")
@@ -1061,8 +1254,13 @@ def main() -> int:
 
     if args.gemini_dir:
         gem_recs = load_gemini_export_dir(args.gemini_dir)
-        print(f"[build] Loaded {len(gem_recs)} Gemini Web/Voice/Takeout conversations.")
+        print(f"[build] Loaded {len(gem_recs)} Gemini Web/Voice/Takeout conversations from {args.gemini_dir}.")
         incoming.extend(gem_recs)
+
+    for tdir in args.takeout_dir or []:
+        t_recs = load_gemini_export_dir(tdir)
+        print(f"[build] Loaded {len(t_recs)} Takeout conversations from {tdir}.")
+        incoming.extend(t_recs)
 
     if args.gas_payload:
         gas_recs = load_gas_payload(args.gas_payload)

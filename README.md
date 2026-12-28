@@ -44,12 +44,19 @@
 
 ---
 
-## 日常如何將新的 Gemini 網頁／語音對話加入彙整？
+## 日常如何將 Google Takeout 與 Gemini 對話加入彙整？（免手動解壓縮）
 
+### 方法一：Google Takeout 匯出直傳 Google 雲端硬碟（最完整，支援全部歷史紀錄）
+1. 前往 **[Google Takeout（資料匯出）](https://takeout.google.com/)** → 先按「取消全選」，僅勾選：
+   - **`我的活動（My Activity）`** → 點擊「已包含所有活動資料」→ 僅勾選 **`Gemini 應用程式（Gemini Apps）`**（建議格式選 `JSON` 或預設 `HTML` 皆支援）。
+2. 下一步 → 傳送方式選擇 **「新增至雲端硬碟（Add to Drive）」**（可設定每 2 個月自動匯出一次，或隨時手動匯出）。
+3. **免解壓縮**：Takeout 會自動將 `takeout-*.zip` 存進您的 Google Drive **`Takeout`** 資料夾；您也可以自行將 `.zip` / `.tgz` / `我的活動.html` / `MyActivity.json` 上傳至指定資料夾 **`Gemini_對話匯出/Takeout_放置區`**。
+4. 每天晚上 **22:00（UTC+8）** 排程會**自動同時掃描這兩個雲端資料夾**，直接從 `.zip` 內擷取 Gemini 對話、自動將同場連續問答合併為清晰場次並依日期時間分類、AES-256-GCM 加密後更新至獨立網頁！
+
+### 方法二：單篇 Gemini 網頁／語音對話即時匯出
 1. 在 `gemini.google.com` 或 Gemini App 對話下方點選 **「匯出至 Google 文件」**。
-2. 在 Google Drive 將該文件**新增捷徑**（或直接移入）個人雲端硬碟的 **`Gemini_對話匯出`** 資料夾。
-3. 亦支援直接將 Google Takeout 下載的 `MyActivity.html` 或 `MyActivity.json` 丟進 **`Gemini_對話匯出`**。
-4. 每天晚上 **22:00**（或點擊 `sync_now.bat`）即自動收錄、分類排版並加密發佈至網站！
+2. 在 Google Drive 將該文件**新增捷徑**或放入個人雲端硬碟的 **`Gemini_對話匯出`** 資料夾。
+3. 每天晚上 **22:00**（或於電腦點擊 `sync_now.bat`）即自動收錄並更新網站！
 
 ---
 

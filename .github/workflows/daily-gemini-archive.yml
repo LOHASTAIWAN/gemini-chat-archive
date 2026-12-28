@@ -73,6 +73,7 @@ jobs:
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           AGY_SUMMARIES_DB_ID: ${{ secrets.AGY_SUMMARIES_DB_ID || '12PTrIXfIsEMLRnK-BvXIWmwJPNasBeeu' }}
           GEMINI_EXPORT_DIR_ID: ${{ secrets.GEMINI_EXPORT_DIR_ID || '183APzLFAQpVWAAOZTnjkaDO55trOHLnb' }}
+          TAKEOUT_DIR_IDS: ${{ secrets.TAKEOUT_DIR_IDS || '1uOwModHvprDQTKCG3GPBLQYp6C0hMBNc_XGWREJNP1TQ7MErlWvzt-lB1mjYROXBqTNntBAB' }}
         run: |
           if [ -z "$ARCHIVE_PASSWORD" ]; then
             echo "::warning::ARCHIVE_PASSWORD secret is not set; skipping rebuild."
