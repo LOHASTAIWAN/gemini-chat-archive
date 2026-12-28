@@ -1,0 +1,101 @@
+name: Daily Gemini Conversation Archive Sync (22:00 Taipei)
+
+on:
+  schedule:
+    # 每日晚上 22:00 台北時間 (UTC 14:00) 自動更新並加密發佈
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "僅執行安全檢查與測試（不提交推送）"
+        required: false
+        default: "false"
+  repository_dispatch:
+    types: [gas-gemini-sync]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-gemini-chat-archive
+  cancel-in-progress: false
+
+jobs:
+  sync-and-encrypt:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js 22 (for WebCrypto interoperability self-test)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python cryptography
+        run: python3 -m pip install --quiet cryptography
+
+      - name: Syntax & WebCrypto AES-256-GCM Self-Test
+        run: |
+          python3 -m py_compile scripts/build_archive.py scripts/sync_from_gdrive_cli.py
+          node --check app.js
+          python3 scripts/build_archive.py --self-test
+
+      - name: Merge payload from Google Apps Script bridge (if triggered via repository_dispatch)
+        if: github.event_name == 'repository_dispatch'
+        env:
+          ARCHIVE_PASSWORD: ${{ secrets.ARCHIVE_PASSWORD }}
+          GAS_PAYLOAD_JSON: ${{ toJson(github.event.client_payload) }}
+        run: |
+          if [ -z "$ARCHIVE_PASSWORD" ]; then
+            echo "::error::ARCHIVE_PASSWORD secret is not configured."
+            exit 1
+          fi
+          TMP_PAYLOAD=$(mktemp /tmp/gas_payload_XXXXXX.json)
+          printf '%s' "$GAS_PAYLOAD_JSON" > "$TMP_PAYLOAD"
+          python3 scripts/build_archive.py \
+            --gas-payload "$TMP_PAYLOAD" \
+            --output-dir data \
+            --merge-existing
+          rm -f "$TMP_PAYLOAD"
+
+      - name: Pull latest Drive sources via OAuth (if GDRIVE_REFRESH_TOKEN secret is configured)
+        if: github.event_name != 'repository_dispatch'
+        env:
+          ARCHIVE_PASSWORD: ${{ secrets.ARCHIVE_PASSWORD }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          AGY_SUMMARIES_DB_ID: ${{ secrets.AGY_SUMMARIES_DB_ID || '12PTrIXfIsEMLRnK-BvXIWmwJPNasBeeu' }}
+          GEMINI_EXPORT_DIR_ID: ${{ secrets.GEMINI_EXPORT_DIR_ID || '183APzLFAQpVWAAOZTnjkaDO55trOHLnb' }}
+        run: |
+          if [ -z "$ARCHIVE_PASSWORD" ]; then
+            echo "::warning::ARCHIVE_PASSWORD secret is not set; skipping rebuild."
+            exit 0
+          fi
+          if [ -n "$GDRIVE_REFRESH_TOKEN" ] && [ -n "$GDRIVE_CLIENT_ID" ] && [ -n "$GDRIVE_CLIENT_SECRET" ]; then
+            python3 scripts/sync_from_gdrive_cli.py --repo-root "$PWD" --merge-existing
+          else
+            echo "[info] GDRIVE_REFRESH_TOKEN not set; cloud sync accepts Google Apps Script bridge pushes and Windows 22:00 scheduled syncs."
+          fi
+
+      - name: Strict Zero-Plaintext Security Audit
+        run: python3 scripts/build_archive.py --audit
+
+      - name: Commit & push encrypted archive to refresh GitHub Pages
+        if: github.event.inputs.dry_run != 'true'
+        run: |
+          if [ -n "$(git status --porcelain data/manifest.json data/archive.enc.json)" ]; then
+            git config user.name "gemini-archive-bot[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/manifest.json data/archive.enc.json
+            git commit -m "chore(daily): encrypted Gemini archive sync ($(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M UTC+8'))"
+            git push
+          else
+            echo "No encrypted archive changes detected."
+          fi

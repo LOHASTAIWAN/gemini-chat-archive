@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gemini 對話時間軸年鑑｜LOHASTAIWAN 私人加密彙整庫</title>
+  <meta name="description" content="每日晚上 10:00 自動彙整檢視所有 Gemini 與 Antigravity 對話紀錄，依日期時間、來源與主題分類排版，並以 AES-256-GCM 前端加密保護隱私。" />
+  <meta name="robots" content="noindex, nofollow" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231a1816'/%3E%3Cpath d='M16 7l2.6 6.4L25 16l-6.4 2.6L16 25l-2.6-6.4L7 16l6.4-2.6z' fill='%23c84b2c'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@600;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('gemini_archive_theme');
+        if (saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <!-- Top Navigation Bar -->
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="./" aria-label="Gemini 對話年鑑首頁">
+        <span class="brand-mark" aria-hidden="true">✦</span>
+        <span class="brand-text">GEMINI CHRONICLE</span>
+        <span class="brand-divider" aria-hidden="true">/</span>
+        <span class="brand-sub">LOHASTAIWAN</span>
+      </a>
+      <div class="topbar-actions">
+        <div class="sync-badge" title="每日晚上 22:00 (UTC+8) 雙軌自動排程更新">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span class="sync-label">最後更新</span>
+          <time class="mono" id="topbar-updated">載入中…</time>
+        </div>
+        <button type="button" class="btn btn-ghost hidden" id="btn-export-md" title="將目前篩選結果匯出為 Markdown 檔案">
+          匯出 Markdown
+        </button>
+        <button type="button" class="btn btn-ghost hidden" id="btn-change-pw" title="在本機瀏覽器重新加密並下載新版密文">
+          變更密碼
+        </button>
+        <button type="button" class="btn btn-danger-ghost hidden" id="btn-lock" title="立即清除記憶體並上鎖">
+          上鎖
+        </button>
+        <button type="button" class="btn btn-outline" id="btn-theme-toggle" aria-label="切換深淺主題">
+          <span id="theme-toggle-label">深色</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Vault Lock Screen (Shown before AES-256-GCM decryption) -->
+  <section class="vault-screen" id="vault-screen" aria-labelledby="vault-title">
+    <div class="vault-card">
+      <div class="vault-eyebrow">
+        <span class="badge-crypto">AES-256-GCM · ZERO-KNOWLEDGE</span>
+        <span class="badge-schedule">每日 22:00 UTC+8 自動同步</span>
+      </div>
+      <h1 id="vault-title" class="vault-title">Gemini 個人對話時間軸年鑑</h1>
+      <p class="vault-desc">
+        本網站於 GitHub 公開空間僅存放高強度加密密文（PBKDF2-SHA256 210,000 次衍生 + AES-256-GCM）。
+        輸入專屬解鎖密碼後，所有紀錄皆僅於您的瀏覽器本機端即時解密呈現。
+      </p>
+
+      <!-- Zero-PII Public Telemetry Preview -->
+      <div class="vault-stats" aria-label="公開加密統計摘要">
+        <div class="vault-stat">
+          <span class="stat-label">累積對話紀錄</span>
+          <strong class="stat-num mono" id="vault-total-convs">—</strong>
+        </div>
+        <div class="vault-stat">
+          <span class="stat-label">完整問答輪次</span>
+          <strong class="stat-num mono" id="vault-total-turns">—</strong>
+        </div>
+        <div class="vault-stat">
+          <span class="stat-label">紀錄活躍天數</span>
+          <strong class="stat-num mono" id="vault-active-days">—</strong>
+        </div>
+        <div class="vault-stat">
+          <span class="stat-label">時間跨度</span>
+          <strong class="stat-num mono stat-range" id="vault-date-range">—</strong>
+        </div>
+      </div>
+
+      <form class="vault-form" id="unlock-form" autocomplete="off">
+        <label class="sr-only" for="unlock-password">解鎖密碼</label>
+        <div class="pw-input-wrap">
+          <input
+            type="password"
+            id="unlock-password"
+            class="pw-input"
+            placeholder="請輸入專屬解鎖密碼…"
+            required
+            autofocus
+          />
+          <button type="button" class="pw-toggle" id="btn-toggle-pw" aria-label="顯示或隱藏密碼">顯示</button>
+        </div>
+        <div class="vault-form-row">
+          <label class="checkbox-label">
+            <input type="checkbox" id="chk-remember-session" checked />
+            <span>本分頁暫存解鎖狀態（關閉分頁即自動清除）</span>
+          </label>
+        </div>
+        <button type="submit" class="btn btn-primary btn-unlock" id="btn-unlock">
+          解鎖並載入全部對話紀錄
+        </button>
+        <p class="vault-error hidden" id="vault-error" role="alert"></p>
+      </form>
+
+      <div class="vault-footnote">
+        <span>資料來源：Antigravity 雲端同步（<code>Antigravity_Sync</code>）＋ Google Drive（<code>Gemini_對話匯出</code>）</span>
+        <a href="https://github.com/LOHASTAIWAN/gemini-chat-archive/actions" target="_blank" rel="noopener noreferrer">檢視每日 22:00 排程紀錄 ↗</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Unlocked Workspace -->
+  <main class="container workspace hidden" id="workspace">
+    <!-- Editorial Masthead -->
+    <section class="masthead">
+      <div class="masthead-left">
+        <p class="eyebrow">PERSONAL AI ARCHIVE · AUTO-UPDATED DAILY AT 22:00 UTC+8</p>
+        <h1>Gemini &amp; Antigravity 對話紀錄年鑑</h1>
+        <p class="masthead-sub">
+          依日期、時間區段、來源與主題自動梳理每一次靈感、教學設計與技術開發軌跡，支援全文檢索與 Markdown 匯出。
+        </p>
+      </div>
+      <div class="kpi-grid" aria-label="對話總覽數據">
+        <div class="kpi-card">
+          <span class="kpi-label">主對話總數</span>
+          <strong class="kpi-val mono" id="kpi-total">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">問答總輪次</span>
+          <strong class="kpi-val mono" id="kpi-turns">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Antigravity</span>
+          <strong class="kpi-val mono" id="kpi-agy">0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Gemini 網頁/語音</span>
+          <strong class="kpi-val mono" id="kpi-gem">0</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- Activity Calendar Heatmap -->
+    <section class="heatmap-panel" aria-labelledby="heatmap-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="heatmap-heading" class="panel-title">日期活躍熱力圖</h2>
+          <p class="panel-sub" id="heatmap-hint">點選任一日期方塊即可快速篩選當天所有對話</p>
+        </div>
+        <div class="heatmap-controls">
+          <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-clear-date">清除日期篩選 ✕</button>
+          <div class="heatmap-legend" aria-label="活躍度圖例">
+            <span>少</span>
+            <i class="cell lv0"></i>
+            <i class="cell lv1"></i>
+            <i class="cell lv2"></i>
+            <i class="cell lv3"></i>
+            <i class="cell lv4"></i>
+            <span>多</span>
+          </div>
+        </div>
+      </div>
+      <div class="heatmap-scroll">
+        <div class="heatmap-grid" id="heatmap-grid" role="grid" aria-label="每日對話活躍度"></div>
+      </div>
+    </section>
+
+    <!-- Search, View Switcher, and Filters -->
+    <section class="toolbar-panel" aria-label="檢索與分類篩選">
+      <div class="toolbar-top">
+        <div class="search-wrap">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            id="search-input"
+            class="search-input"
+            placeholder="全文搜尋標題、專案名稱或任意對話內容關鍵字…"
+          />
+          <button type="button" class="search-clear hidden" id="btn-clear-search" aria-label="清除搜尋">✕</button>
+        </div>
+
+        <div class="view-tabs" role="tablist" aria-label="檢視模式">
+          <button type="button" class="view-tab active" data-view="timeline" role="tab" aria-selected="true">時間軸檢視</button>
+          <button type="button" class="view-tab" data-view="monthly" role="tab" aria-selected="false">月份年鑑</button>
+          <button type="button" class="view-tab" data-view="project" role="tab" aria-selected="false">專案分類</button>
+        </div>
+      </div>
+
+      <div class="toolbar-filters">
+        <div class="filter-group" id="source-pills" aria-label="來源篩選">
+          <button type="button" class="pill active" data-source="all">全部來源</button>
+          <button type="button" class="pill" data-source="antigravity">Antigravity AI</button>
+          <button type="button" class="pill" data-source="gemini_web">Gemini 網頁匯出</button>
+          <button type="button" class="pill" data-source="gemini_voice">Gemini 語音對話</button>
+          <button type="button" class="pill" data-source="takeout">Takeout</button>
+        </div>
+
+        <div class="select-group">
+          <select id="filter-category" class="select-ctrl" aria-label="主題分類">
+            <option value="all">全部主題分類</option>
+          </select>
+          <select id="filter-month" class="select-ctrl" aria-label="月份篩選">
+            <option value="all">全部月份</option>
+          </select>
+          <select id="filter-slot" class="select-ctrl" aria-label="時段篩選">
+            <option value="all">全部時段</option>
+            <option value="清晨 (05-09)">清晨 (05-09)</option>
+            <option value="上午 (09-12)">上午 (09-12)</option>
+            <option value="午後 (12-18)">午後 (12-18)</option>
+            <option value="晚間 (18-22)">晚間 (18-22)</option>
+            <option value="深夜 (22-05)">深夜 (22-05)</option>
+          </select>
+          <select id="sort-order" class="select-ctrl" aria-label="排序方式">
+            <option value="newest">時間：由新到舊</option>
+            <option value="oldest">時間：由舊到新</option>
+            <option value="turns">深度：問答輪數最多</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="result-bar">
+        <span id="result-summary">載入中…</span>
+        <button type="button" class="btn-link hidden" id="btn-reset-filters">重設所有篩選</button>
+      </div>
+    </section>
+
+    <!-- Dynamic Archive Content Container -->
+    <section id="archive-content" class="archive-content" aria-live="polite"></section>
+  </main>
+
+  <!-- Full Conversation Reader Drawer -->
+  <div class="drawer-backdrop hidden" id="reader-backdrop" aria-hidden="true"></div>
+  <aside class="reader-drawer hidden" id="reader-drawer" role="dialog" aria-modal="true" aria-labelledby="reader-title">
+    <div class="reader-header">
+      <div class="reader-header-top">
+        <div class="reader-badges" id="reader-badges"></div>
+        <div class="reader-actions">
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-prev-conv" title="上一篇 (←)">← 上一篇</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-next-conv" title="下一篇 (→)">下一篇 →</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-copy-conv">複製 MD</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-dl-conv">下載 .md</button>
+          <button type="button" class="btn btn-sm btn-outline" id="btn-close-reader" aria-label="關閉閱讀視窗">關閉 ✕</button>
+        </div>
+      </div>
+      <h2 id="reader-title" class="reader-title"></h2>
+      <div class="reader-meta mono" id="reader-meta"></div>
+    </div>
+    <div class="reader-body" id="reader-body"></div>
+  </aside>
+
+  <!-- Change Password Modal (Client-Side Re-Encryption Tool) -->
+  <div class="modal-backdrop hidden" id="pw-modal-backdrop">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pw-modal-title">
+      <div class="modal-header">
+        <h3 id="pw-modal-title">本機變更解鎖密碼（離線重新加密）</h3>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-close-pw-modal">✕</button>
+      </div>
+      <p class="modal-desc">
+        輸入新密碼後，瀏覽器會直接以 AES-256-GCM 重新加密整份對話資料庫並下載新的 <code>archive.enc.json</code>。
+        同時請記得同步更新 GitHub Repo Secret（<code>ARCHIVE_PASSWORD</code>）與本機同步設定，確保每日 22:00 排程使用同一組新密碼。
+      </p>
+      <form id="reencrypt-form" class="modal-form">
+        <label class="field-label" for="new-pw-1">新解鎖密碼（至少 8 碼）</label>
+        <input type="password" id="new-pw-1" class="pw-input" minlength="8" required placeholder="請輸入新密碼…" />
+        <label class="field-label" for="new-pw-2">再次確認新密碼</label>
+        <input type="password" id="new-pw-2" class="pw-input" minlength="8" required placeholder="再次輸入新密碼…" />
+        <p class="vault-error hidden" id="reencrypt-msg"></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="btn-cancel-pw-modal">取消</button>
+          <button type="submit" class="btn btn-primary">重新加密並下載 archive.enc.json</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>© 2026 LOHASTAIWAN · Gemini &amp; Antigravity 私人加密對話年鑑</span>
+      <span>每日 22:00 (UTC+8) 自動排程彙整 · Zero-Knowledge AES-256-GCM</span>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
