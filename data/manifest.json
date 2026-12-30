@@ -1,7 +1,7 @@
 {
   "schema_version": "2.0",
-  "updated_at": "2026-12-30T13:02:58.943413+08:00",
-  "updated_at_display": "2026-12-30 13:02 (UTC+8)",
+  "updated_at": "2026-12-30T14:39:49.917452+08:00",
+  "updated_at_display": "2026-12-30 14:39 (UTC+8)",
   "schedule": "每日 22:00 (UTC+8)",
   "security": {
     "mode": "client-side-aes-256-gcm",
@@ -24,7 +24,7 @@
       "gemini_voice": 11,
       "takeout": 981
     },
-    "encrypted_bytes": 7005820
+    "encrypted_bytes": 7098484
   },
   "activity_calendar": {
     "2024-09-22": 1,

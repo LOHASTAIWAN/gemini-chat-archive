@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gemini 對話時間軸年鑑｜LOHASTAIWAN 私人加密彙整庫</title>
-  <meta name="description" content="每日晚上 10:00 自動彙整檢視所有 Gemini 與 Antigravity 對話紀錄，依日期時間、來源與主題分類排版，並以 AES-256-GCM 前端加密保護隱私。" />
+  <meta name="description" content="每日晚上 10:00 自動彙整檢視所有 Gemini 與 Antigravity 對話紀錄，支援每週／每月／每季／每半年／每年主題文字雲與全頁閱讀，前端 AES-256-GCM 加密保護。" />
   <meta name="robots" content="noindex, nofollow" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231a1816'/%3E%3Cpath d='M16 7l2.6 6.4L25 16l-6.4 2.6L16 25l-2.6-6.4L7 16l6.4-2.6z' fill='%23c84b2c'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -23,31 +23,33 @@
   </script>
 </head>
 <body>
-  <!-- Top Navigation Bar -->
+  <!-- Ultra-Compact Top Navigation Bar -->
   <header class="topbar">
     <div class="container topbar-inner">
-      <a class="brand" href="./" aria-label="Gemini 對話年鑑首頁">
-        <span class="brand-mark" aria-hidden="true">✦</span>
-        <span class="brand-text">GEMINI CHRONICLE</span>
-        <span class="brand-divider" aria-hidden="true">/</span>
-        <span class="brand-sub">LOHASTAIWAN</span>
-      </a>
-      <div class="topbar-actions">
-        <div class="sync-badge" title="每日晚上 22:00 (UTC+8) 雙軌自動排程更新">
-          <span class="pulse-dot" aria-hidden="true"></span>
-          <span class="sync-label">最後更新</span>
-          <time class="mono" id="topbar-updated">載入中…</time>
+      <div class="topbar-left">
+        <a class="brand" href="./" aria-label="Gemini 對話年鑑首頁">
+          <span class="brand-mark" aria-hidden="true">✦</span>
+          <span class="brand-text">GEMINI 對話年鑑</span>
+        </a>
+        <div class="inline-kpis hidden" id="inline-kpis" aria-label="精簡統計數據">
+          <span class="kpi-chip"><strong class="mono" id="kpi-total">0</strong> 篇</span>
+          <span class="kpi-chip"><strong class="mono" id="kpi-turns">0</strong> 輪</span>
+          <span class="kpi-chip"><strong class="mono" id="kpi-days">0</strong> 天</span>
+          <span class="kpi-chip kpi-chip-muted">Antigravity <strong class="mono" id="kpi-agy">0</strong> · Gemini <strong class="mono" id="kpi-gem">0</strong></span>
         </div>
-        <button type="button" class="btn btn-ghost hidden" id="btn-export-md" title="將目前篩選結果匯出為 Markdown 檔案">
-          匯出 Markdown
-        </button>
-        <button type="button" class="btn btn-ghost hidden" id="btn-change-pw" title="在本機瀏覽器重新加密並下載新版密文">
-          變更密碼
-        </button>
-        <button type="button" class="btn btn-danger-ghost hidden" id="btn-lock" title="立即清除記憶體並上鎖">
-          上鎖
-        </button>
-        <button type="button" class="btn btn-outline" id="btn-theme-toggle" aria-label="切換深淺主題">
+      </div>
+
+      <div class="topbar-actions">
+        <span class="sync-mini mono" title="每日 22:00 (UTC+8) 自動同步更新">
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <time id="topbar-updated">載入中…</time>
+        </span>
+        <button type="button" class="btn btn-xs btn-ghost hidden" id="btn-toggle-cloud" title="展開或收合主題文字雲">☁️ 文字雲</button>
+        <button type="button" class="btn btn-xs btn-ghost hidden" id="btn-toggle-heatmap" title="展開或收合日期活躍熱力圖">📅 日曆</button>
+        <button type="button" class="btn btn-xs btn-ghost hidden" id="btn-export-md" title="匯出目前篩選結果為 Markdown">匯出 MD</button>
+        <button type="button" class="btn btn-xs btn-ghost hidden" id="btn-change-pw" title="本機變更密碼重新加密">改密碼</button>
+        <button type="button" class="btn btn-xs btn-danger-ghost hidden" id="btn-lock" title="立即上鎖並清除記憶體">上鎖</button>
+        <button type="button" class="btn btn-xs btn-outline" id="btn-theme-toggle" aria-label="切換深淺主題">
           <span id="theme-toggle-label">深色</span>
         </button>
       </div>
@@ -63,11 +65,9 @@
       </div>
       <h1 id="vault-title" class="vault-title">Gemini 個人對話時間軸年鑑</h1>
       <p class="vault-desc">
-        本網站於 GitHub 公開空間僅存放高強度加密密文（PBKDF2-SHA256 210,000 次衍生 + AES-256-GCM）。
-        輸入專屬解鎖密碼後，所有紀錄皆僅於您的瀏覽器本機端即時解密呈現。
+        GitHub 公開庫僅存放高強度加密密文（PBKDF2-SHA256 210k + AES-256-GCM）。輸入密碼後於瀏覽器本機即時解密。
       </p>
 
-      <!-- Zero-PII Public Telemetry Preview -->
       <div class="vault-stats" aria-label="公開加密統計摘要">
         <div class="vault-stat">
           <span class="stat-label">累積對話紀錄</span>
@@ -78,7 +78,7 @@
           <strong class="stat-num mono" id="vault-total-turns">—</strong>
         </div>
         <div class="vault-stat">
-          <span class="stat-label">紀錄活躍天數</span>
+          <span class="stat-label">活躍天數</span>
           <strong class="stat-num mono" id="vault-active-days">—</strong>
         </div>
         <div class="vault-stat">
@@ -90,127 +90,72 @@
       <form class="vault-form" id="unlock-form" autocomplete="off">
         <label class="sr-only" for="unlock-password">解鎖密碼</label>
         <div class="pw-input-wrap">
-          <input
-            type="password"
-            id="unlock-password"
-            class="pw-input"
-            placeholder="請輸入專屬解鎖密碼…"
-            required
-            autofocus
-          />
+          <input type="password" id="unlock-password" class="pw-input" placeholder="請輸入專屬解鎖密碼…" required autofocus />
           <button type="button" class="pw-toggle" id="btn-toggle-pw" aria-label="顯示或隱藏密碼">顯示</button>
         </div>
-        <div class="vault-form-row">
-          <label class="checkbox-label">
-            <input type="checkbox" id="chk-remember-session" checked />
-            <span>本分頁暫存解鎖狀態（關閉分頁即自動清除）</span>
-          </label>
-        </div>
-        <button type="submit" class="btn btn-primary btn-unlock" id="btn-unlock">
-          解鎖並載入全部對話紀錄
-        </button>
+        <label class="checkbox-label">
+          <input type="checkbox" id="chk-remember-session" checked />
+          <span>本分頁暫存解鎖狀態（關閉分頁即自動清除）</span>
+        </label>
+        <button type="submit" class="btn btn-primary btn-unlock" id="btn-unlock">解鎖並載入全部對話紀錄</button>
         <p class="vault-error hidden" id="vault-error" role="alert"></p>
       </form>
 
       <div class="vault-footnote">
-        <span>資料來源：Antigravity 雲端同步（<code>Antigravity_Sync</code>）＋ Google Drive（<code>Gemini_對話匯出</code>）</span>
+        <span>資料來源：Antigravity（<code>Antigravity_Sync</code>）＋ Google Takeout ＋ <code>Gemini_對話匯出</code></span>
         <a href="https://github.com/LOHASTAIWAN/gemini-chat-archive/actions" target="_blank" rel="noopener noreferrer">檢視每日 22:00 排程紀錄 ↗</a>
       </div>
     </div>
   </section>
 
-  <!-- Main Unlocked Workspace -->
+  <!-- Main Unlocked Workspace (Compact Header -> Immediate Timeline) -->
   <main class="container workspace hidden" id="workspace">
-    <!-- Editorial Masthead -->
-    <section class="masthead">
-      <div class="masthead-left">
-        <p class="eyebrow">PERSONAL AI ARCHIVE · AUTO-UPDATED DAILY AT 22:00 UTC+8</p>
-        <h1>Gemini &amp; Antigravity 對話紀錄年鑑</h1>
-        <p class="masthead-sub">
-          依日期、時間區段、來源與主題自動梳理每一次靈感、教學設計與技術開發軌跡，支援全文檢索與 Markdown 匯出。
-        </p>
-      </div>
-      <div class="kpi-grid" aria-label="對話總覽數據">
-        <div class="kpi-card">
-          <span class="kpi-label">主對話總數</span>
-          <strong class="kpi-val mono" id="kpi-total">0</strong>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">問答總輪次</span>
-          <strong class="kpi-val mono" id="kpi-turns">0</strong>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Antigravity</span>
-          <strong class="kpi-val mono" id="kpi-agy">0</strong>
-        </div>
-        <div class="kpi-card">
-          <span class="kpi-label">Gemini 網頁/語音</span>
-          <strong class="kpi-val mono" id="kpi-gem">0</strong>
-        </div>
-      </div>
-    </section>
-
-    <!-- Activity Calendar Heatmap -->
-    <section class="heatmap-panel" aria-labelledby="heatmap-heading">
-      <div class="panel-header">
-        <div>
-          <h2 id="heatmap-heading" class="panel-title">日期活躍熱力圖</h2>
-          <p class="panel-sub" id="heatmap-hint">點選任一日期方塊即可快速篩選當天所有對話</p>
-        </div>
-        <div class="heatmap-controls">
-          <button type="button" class="btn btn-sm btn-ghost hidden" id="btn-clear-date">清除日期篩選 ✕</button>
-          <div class="heatmap-legend" aria-label="活躍度圖例">
-            <span>少</span>
-            <i class="cell lv0"></i>
-            <i class="cell lv1"></i>
-            <i class="cell lv2"></i>
-            <i class="cell lv3"></i>
-            <i class="cell lv4"></i>
-            <span>多</span>
-          </div>
-        </div>
-      </div>
-      <div class="heatmap-scroll">
-        <div class="heatmap-grid" id="heatmap-grid" role="grid" aria-label="每日對話活躍度"></div>
-      </div>
-    </section>
-
-    <!-- Search, View Switcher, and Filters -->
-    <section class="toolbar-panel" aria-label="檢索與分類篩選">
-      <div class="toolbar-top">
+    <!-- Compact Unified Filter & Period Strip -->
+    <section class="compact-toolbar" aria-label="搜尋、時間維度與分類篩選">
+      <!-- Row 1: Search + View Mode + Source -->
+      <div class="tb-row">
         <div class="search-wrap">
           <span class="search-icon" aria-hidden="true">⌕</span>
-          <input
-            type="search"
-            id="search-input"
-            class="search-input"
-            placeholder="全文搜尋標題、專案名稱或任意對話內容關鍵字…"
-          />
+          <input type="search" id="search-input" class="search-input" placeholder="全文檢索主題、文章連結或對話內容…" />
           <button type="button" class="search-clear hidden" id="btn-clear-search" aria-label="清除搜尋">✕</button>
         </div>
 
         <div class="view-tabs" role="tablist" aria-label="檢視模式">
-          <button type="button" class="view-tab active" data-view="timeline" role="tab" aria-selected="true">時間軸檢視</button>
-          <button type="button" class="view-tab" data-view="monthly" role="tab" aria-selected="false">月份年鑑</button>
-          <button type="button" class="view-tab" data-view="project" role="tab" aria-selected="false">專案分類</button>
+          <button type="button" class="view-tab active" data-view="timeline" role="tab" aria-selected="true">時間軸</button>
+          <button type="button" class="view-tab" data-view="monthly" role="tab" aria-selected="false">月份</button>
+          <button type="button" class="view-tab" data-view="project" role="tab" aria-selected="false">專案</button>
+        </div>
+
+        <div class="filter-group" id="source-pills" aria-label="來源篩選">
+          <button type="button" class="pill active" data-source="all">全部</button>
+          <button type="button" class="pill" data-source="takeout">Takeout</button>
+          <button type="button" class="pill" data-source="antigravity">Antigravity</button>
+          <button type="button" class="pill" data-source="gemini_web">網頁備份</button>
+          <button type="button" class="pill" data-source="gemini_voice">語音</button>
         </div>
       </div>
 
-      <div class="toolbar-filters">
-        <div class="filter-group" id="source-pills" aria-label="來源篩選">
-          <button type="button" class="pill active" data-source="all">全部來源</button>
-          <button type="button" class="pill" data-source="antigravity">Antigravity AI</button>
-          <button type="button" class="pill" data-source="gemini_web">Gemini 網頁匯出</button>
-          <button type="button" class="pill" data-source="gemini_voice">Gemini 語音對話</button>
-          <button type="button" class="pill" data-source="takeout">Takeout</button>
+      <!-- Row 2: Period Granularity (每週/每月/每季/每半年/每年) + Period Navigator + Secondary Filters -->
+      <div class="tb-row tb-row-secondary">
+        <div class="period-bar" aria-label="時間區段維度">
+          <div class="period-tabs" id="period-tabs" role="tablist">
+            <button type="button" class="ptab active" data-granularity="all">全部期間</button>
+            <button type="button" class="ptab" data-granularity="week">每週</button>
+            <button type="button" class="ptab" data-granularity="month">每月</button>
+            <button type="button" class="ptab" data-granularity="quarter">每季</button>
+            <button type="button" class="ptab" data-granularity="half_year">每半年</button>
+            <button type="button" class="ptab" data-granularity="year">每年</button>
+          </div>
+          <div class="period-nav hidden" id="period-nav">
+            <button type="button" class="btn-icon" id="btn-period-prev" title="較舊一期">◀</button>
+            <select id="period-select" class="select-ctrl select-period" aria-label="選擇時間區段"></select>
+            <button type="button" class="btn-icon" id="btn-period-next" title="較新一期">▶</button>
+          </div>
         </div>
 
         <div class="select-group">
           <select id="filter-category" class="select-ctrl" aria-label="主題分類">
-            <option value="all">全部主題分類</option>
-          </select>
-          <select id="filter-month" class="select-ctrl" aria-label="月份篩選">
-            <option value="all">全部月份</option>
+            <option value="all">全部分類</option>
           </select>
           <select id="filter-slot" class="select-ctrl" aria-label="時段篩選">
             <option value="all">全部時段</option>
@@ -221,53 +166,126 @@
             <option value="深夜 (22-05)">深夜 (22-05)</option>
           </select>
           <select id="sort-order" class="select-ctrl" aria-label="排序方式">
-            <option value="newest">時間：由新到舊</option>
-            <option value="oldest">時間：由舊到新</option>
-            <option value="turns">深度：問答輪數最多</option>
+            <option value="newest">最新優先</option>
+            <option value="oldest">最舊優先</option>
+            <option value="turns">輪數最多</option>
           </select>
+          <label class="toggle-chip" title="只顯示包含文章或外部網頁連結的對話">
+            <input type="checkbox" id="chk-only-links" />
+            <span>🔗 含連結</span>
+          </label>
         </div>
       </div>
 
+      <!-- Compact Active Status Line -->
       <div class="result-bar">
-        <span id="result-summary">載入中…</span>
-        <button type="button" class="btn-link hidden" id="btn-reset-filters">重設所有篩選</button>
+        <div class="result-left">
+          <span id="result-summary">載入中…</span>
+          <span class="active-chip hidden" id="active-topic-chip"></span>
+          <span class="active-chip hidden" id="active-date-chip"></span>
+        </div>
+        <button type="button" class="btn-link hidden" id="btn-reset-filters">重設全部篩選</button>
       </div>
     </section>
 
-    <!-- Dynamic Archive Content Container -->
+    <!-- Collapsible Topic Word Cloud Panel (Dynamic per Selected Period) -->
+    <section class="compact-panel" id="wordcloud-panel" aria-labelledby="cloud-heading">
+      <div class="panel-head-slim">
+        <div class="panel-head-left">
+          <h2 id="cloud-heading" class="panel-title-sm">☁️ 主題文字雲</h2>
+          <span class="panel-caption" id="cloud-period-label">全部期間 · 點選任意主題詞即時篩選</span>
+        </div>
+        <button type="button" class="btn-link btn-muted" id="btn-collapse-cloud">收合</button>
+      </div>
+      <div class="wordcloud-box" id="wordcloud-box" role="list" aria-label="該時間段熱門主題文字雲"></div>
+    </section>
+
+    <!-- Collapsible Activity Calendar Heatmap (Collapsed by default to save top space) -->
+    <section class="compact-panel hidden" id="heatmap-panel" aria-labelledby="heatmap-heading">
+      <div class="panel-head-slim">
+        <div class="panel-head-left">
+          <h2 id="heatmap-heading" class="panel-title-sm">📅 日期活躍熱力圖</h2>
+          <span class="panel-caption" id="heatmap-hint">點選任一日期方塊篩選當天對話</span>
+        </div>
+        <div class="heatmap-controls">
+          <div class="heatmap-legend" aria-label="活躍度圖例">
+            <span>少</span>
+            <i class="cell lv0"></i><i class="cell lv1"></i><i class="cell lv2"></i><i class="cell lv3"></i><i class="cell lv4"></i>
+            <span>多</span>
+          </div>
+          <button type="button" class="btn-link btn-muted" id="btn-collapse-heatmap">收合</button>
+        </div>
+      </div>
+      <div class="heatmap-scroll">
+        <div class="heatmap-grid" id="heatmap-grid" role="grid" aria-label="每日對話活躍度"></div>
+      </div>
+    </section>
+
+    <!-- Dynamic Archive Timeline / List -->
     <section id="archive-content" class="archive-content" aria-live="polite"></section>
   </main>
 
-  <!-- Full Conversation Reader Drawer -->
-  <div class="drawer-backdrop hidden" id="reader-backdrop" aria-hidden="true"></div>
-  <aside class="reader-drawer hidden" id="reader-drawer" role="dialog" aria-modal="true" aria-labelledby="reader-title">
-    <div class="reader-header">
-      <div class="reader-header-top">
-        <div class="reader-badges" id="reader-badges"></div>
-        <div class="reader-actions">
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-prev-conv" title="上一篇 (←)">← 上一篇</button>
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-next-conv" title="下一篇 (→)">下一篇 →</button>
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-copy-conv">複製 MD</button>
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-dl-conv">下載 .md</button>
-          <button type="button" class="btn btn-sm btn-outline" id="btn-close-reader" aria-label="關閉閱讀視窗">關閉 ✕</button>
+  <!-- Full-Page Editorial Reader View (100vw x 100vh) -->
+  <section class="fullpage-reader hidden" id="reader-page" role="dialog" aria-modal="true" aria-labelledby="reader-title">
+    <header class="reader-topbar">
+      <div class="reader-topbar-left">
+        <button type="button" class="btn btn-sm btn-primary" id="btn-close-reader">← 返回列表</button>
+        <div class="reader-nav-group" id="reader-nav-group">
+          <button type="button" class="btn btn-xs btn-outline" id="btn-prev-conv" title="上一篇 (←)">← 上一篇</button>
+          <button type="button" class="btn btn-xs btn-outline" id="btn-next-conv" title="下一篇 (→)">下一篇 →</button>
         </div>
+        <span class="reader-crumb mono" id="reader-crumb"></span>
       </div>
-      <h2 id="reader-title" class="reader-title"></h2>
-      <div class="reader-meta mono" id="reader-meta"></div>
-    </div>
-    <div class="reader-body" id="reader-body"></div>
-  </aside>
+      <div class="reader-topbar-right">
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-toggle-sidebar" title="顯示或隱藏左側目錄與連結欄">📑 目錄</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-font-dec" title="縮小字體">A-</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-font-inc" title="放大字體">A+</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-width-toggle" title="切換適中欄寬／全寬閱讀">全寬</button>
+        <button type="button" class="btn btn-xs btn-outline" id="btn-copy-conv">複製 MD</button>
+        <button type="button" class="btn btn-xs btn-outline" id="btn-dl-conv">下載 .md</button>
+      </div>
+    </header>
 
-  <!-- Change Password Modal (Client-Side Re-Encryption Tool) -->
+    <div class="reader-layout">
+      <!-- Left Sticky Outline & Extracted Links Sidebar -->
+      <aside class="reader-sidebar" id="reader-sidebar" aria-label="本頁目錄與文章連結">
+        <div class="sidebar-section hidden" id="sidebar-links-sec">
+          <h3 class="sidebar-title">🔗 文中文章與網頁連結</h3>
+          <ul class="sidebar-links" id="sidebar-links"></ul>
+        </div>
+        <div class="sidebar-section hidden" id="sidebar-topics-sec">
+          <h3 class="sidebar-title">🏷️ 主題標籤</h3>
+          <div class="sidebar-topics" id="sidebar-topics"></div>
+        </div>
+        <div class="sidebar-section">
+          <h3 class="sidebar-title" id="sidebar-toc-heading">📑 對話快速跳轉</h3>
+          <ul class="sidebar-toc" id="sidebar-toc"></ul>
+        </div>
+      </aside>
+
+      <!-- Main Full-Page Reading Canvas -->
+      <article class="reader-canvas" id="reader-canvas">
+        <div class="reader-article" id="reader-article">
+          <div class="reader-hero">
+            <div class="reader-badges" id="reader-badges"></div>
+            <h1 id="reader-title" class="reader-title"></h1>
+            <div class="reader-meta mono" id="reader-meta"></div>
+          </div>
+          <div class="reader-body" id="reader-body"></div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- Change Password Modal -->
   <div class="modal-backdrop hidden" id="pw-modal-backdrop">
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pw-modal-title">
       <div class="modal-header">
         <h3 id="pw-modal-title">本機變更解鎖密碼（離線重新加密）</h3>
-        <button type="button" class="btn btn-sm btn-ghost" id="btn-close-pw-modal">✕</button>
+        <button type="button" class="btn btn-xs btn-ghost" id="btn-close-pw-modal">✕</button>
       </div>
       <p class="modal-desc">
-        輸入新密碼後，瀏覽器會直接以 AES-256-GCM 重新加密整份對話資料庫並下載新的 <code>archive.enc.json</code>。
-        同時請記得同步更新 GitHub Repo Secret（<code>ARCHIVE_PASSWORD</code>）與本機同步設定，確保每日 22:00 排程使用同一組新密碼。
+        輸入新密碼後，瀏覽器直接以 AES-256-GCM 重新加密並下載新版 <code>archive.enc.json</code>，請同步更新 GitHub Secret（<code>ARCHIVE_PASSWORD</code>）。
       </p>
       <form id="reencrypt-form" class="modal-form">
         <label class="field-label" for="new-pw-1">新解鎖密碼（至少 8 碼）</label>
@@ -276,8 +294,8 @@
         <input type="password" id="new-pw-2" class="pw-input" minlength="8" required placeholder="再次輸入新密碼…" />
         <p class="vault-error hidden" id="reencrypt-msg"></p>
         <div class="modal-actions">
-          <button type="button" class="btn btn-ghost" id="btn-cancel-pw-modal">取消</button>
-          <button type="submit" class="btn btn-primary">重新加密並下載 archive.enc.json</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-cancel-pw-modal">取消</button>
+          <button type="submit" class="btn btn-sm btn-primary">重新加密並下載</button>
         </div>
       </form>
     </div>

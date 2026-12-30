@@ -1029,6 +1029,357 @@ def load_gas_payload(payload_path: Path) -> list[dict[str, Any]]:
     return records
 
 
+# ---------------------------------------------------------------------------
+# Smart Topic Title, Article/Link Extractor & Word Cloud Topic Engine
+# ---------------------------------------------------------------------------
+
+GENERIC_HEADINGS = {
+    "重點摘要", "今日重點摘要", "摘要", "結論", "總結", "前言", "概述", "背景", "簡介",
+    "分析", "建議", "注意事項", "總覽", "說明", "步驟", "核心重點", "重點整理", "深度解析",
+    "任務名稱", "執行頻率", "執行時間", "設定內容", "排程設定", "交付清單", "目標升級與本質界定",
+    "一", "二", "三", "1", "2", "3", "summary", "overview", "conclusion",
+}
+
+DOMAIN_LABELS = {
+    "youtube.com": "YouTube", "youtu.be": "YouTube",
+    "eslite.com": "誠品線上", "cw.com.tw": "天下雜誌",
+    "bnext.com.tw": "數位時代", "technews.tw": "科技新報",
+    "udn.com": "聯合新聞網", "chinatimes.com": "中時新聞",
+    "cna.com.tw": "中央社", "storm.mg": "風傳媒",
+    "medium.com": "Medium", "substack.com": "Substack",
+    "github.com": "GitHub", "docs.google.com": "Google 文件",
+    "drive.google.com": "Google 雲端", "keep.google.com": "Google Keep",
+    "mail.google.com": "Gmail", "inews.qq.com": "騰訊新聞",
+    "view.inews.qq.com": "騰訊新聞", "mp.weixin.qq.com": "微信公眾號",
+    "36kr.com": "36氪", "zhihu.com": "知乎", "ptt.cc": "PTT",
+    "reddit.com": "Reddit", "x.com": "X / Twitter", "twitter.com": "X / Twitter",
+    "threads.net": "Threads", "facebook.com": "Facebook",
+    "wikipedia.org": "維基百科", "zh.wikipedia.org": "維基百科",
+}
+
+# Curated high-signal Traditional Chinese / tech / edu / finance / life topic dictionary
+TOPIC_DICT: list[tuple[str, list[str]]] = [
+    ("AI Agent", ["ai agent", "代理人", "自動化排程"]),
+    ("Gemini", ["gemini spark", "gemini live", "gemini canvas", "gemini apps"]),
+    ("Antigravity", ["antigravity", "agy", "skill.md"]),
+    ("Claude", ["claude", "anthropic", "opus"]),
+    ("ChatGPT", ["chatgpt", "openai", "gpt-"]),
+    ("NotebookLM", ["notebooklm"]),
+    ("提示詞設計", ["提示詞", "prompt", "system prompt"]),
+    ("互動網頁開發", ["互動網頁", "spa", "html", "javascript", "前端", "rwd", "ipad safari"]),
+    ("Python 自動化", ["python", "腳本", "爬蟲", "自動化"]),
+    ("GitHub Pages", ["github pages", "github", "workflow", "actions"]),
+    ("雲端同步", ["google drive", "雲端同步", "雲端硬碟", "rclone", "同步", "備份"]),
+    ("Google Workspace", ["google sheet", "試算表", "google docs", "google 文件", "classroom", "apps script"]),
+    ("Firebase / 雲端資料庫", ["firebase", "firestore", "cloudflare", "資料庫", "sqlite"]),
+    ("Canva / 簡報設計", ["canva ", "canva設計", "canva教學", "簡報", "投影片", "海報", "視覺設計"]),
+    ("教學與備課", ["教案", "備課", "學習單", "課程", "國中", "資訊科技", "課綱", "測驗", "kahoot"]),
+    ("輔導與心理健康", ["輔導", "心理", "情緒", "內耗", "自我慈悲", "焦慮", "失眠", "壓力", "專輔"]),
+    ("性別與談談性", ["談談性", "性教育", "性別平等", "身體界線", "性暴力"]),
+    ("人際與反霸凌", ["霸凌", "人際界線", "同儕", "衝突", "網路安全", "數位足跡", "酸民"]),
+    ("升學與志願選填", ["免試入學", "志願選填", "中投區", "五專", "實用技能", "會考", "比序", "積分", "簡章"]),
+    ("退休與生涯規劃", ["退休", "退休倒數", "兼課", "退休日", "生涯", "第二人生"]),
+    ("投資與理財", ["美債", "公司債", "etf", "股票", "利率", "通膨", "聯準會", "財經", "報酬", "資產配置", "複委託"]),
+    ("半導體與科技產業", ["半導體", "台積電", "tsmc", "輝達", "nvidia", "博通", "broadcom", "聯發科", "mediatek", "asic", "cowos", "晶片", "伺服器"]),
+    ("資安與密碼學", ["後量子", "pqc", "加密", "aes", "密碼", "資安"]),
+    ("健康與醫療", ["睡眠", "神經內科", "門診", "用藥", "褪黑激素", "健康", "運動", "飲食", "醫療"]),
+    ("閱讀與書摘", ["閱讀", "電子報", "天下雜誌", "誠品", "書摘", "作者", "瓦基", "脫家者", "超速進步"]),
+    ("語音日記與生活", ["語音日記", "語音生活", "日常", "圖書館", "菜園", "市場", "採買", "旅遊", "新社", "資材室"]),
+    ("家電與消費評比", ["電水壺", "電熱水瓶", "家電", "不鏽鋼", "評比", "選購"]),
+    ("影音與多媒體", ["youtube", "yt-dlp", "tiktok", "影片", "下載", "剪輯", "音訊"]),
+    ("文書與行政", ["word", "excel", "pdf", "成績單", "段考", "課表", "通知單", "所得稅", "報稅", "保單"]),
+    ("法治與社會議題", ["法治", "法律", "未成年", "犯罪", "新聞", "政策"]),
+    ("開源與 AI 模型", ["開源", "llm", "預訓練", "模型", "微調", "mcp", "馬斯克", "musk"]),
+    ("硬體與創客", ["arduino", "micro:bit", "microbit", "scratch", "padlet", "樹莓派"]),
+]
+
+TOPIC_STOPWORDS = {
+    "重點摘要", "今日重點摘要", "核心重點", "注意事項", "詳細說明", "操作步驟",
+    "使用者", "系統", "功能", "內容", "方式", "部分", "範例", "問題", "建議",
+    "請幫我", "請問", "台灣", "目前", "今天", "以下", "如下", "如何", "什麼",
+    "完整", "整理", "分析", "比較", "介紹", "推薦", "教學", "設計", "製作",
+    "工具", "資料", "檔案", "網站", "網頁", "文章", "連結", "對話", "紀錄",
+    "未分類專案", "Outside of Project", "Gemini Takeout 歸檔", "Gemini 對話匯出",
+    "Gemini 語音與排程", "Gemini 自動備份庫", "其他對話",
+}
+
+URL_REGEX = re.compile(r"https?://[^\s<>\"'\]\)）」，。；！？]+", flags=re.I)
+MD_LINK_REGEX = re.compile(r"\[([^\]]{2,90})\]\((https?://[^\s)]+)\)")
+
+
+def extract_links(messages: list[dict[str, Any]], drive_url: str = "") -> list[dict[str, str]]:
+    """Extract unique article / webpage links (with labels & domains) mentioned in the conversation."""
+    found: dict[str, dict[str, str]] = {}
+    skip_hosts = {"myaccount.google.com", "support.google.com", "policies.google.com"}
+
+    def _add(url: str, label: str = "") -> None:
+        u = url.rstrip(".,;:!?。，；：）】")
+        try:
+            parsed = urllib.parse.urlparse(u)
+            host = (parsed.netloc or "").lower().removeprefix("www.")
+        except Exception:
+            return
+        if not host or host in skip_hosts:
+            return
+        if host == "gemini.google.com" and "/app/" in parsed.path:
+            return
+        if drive_url and u == drive_url:
+            return
+        clean_lbl = re.sub(r"\s+", " ", (label or "").strip())
+        if clean_lbl.startswith("http"):
+            clean_lbl = ""
+        if u not in found:
+            site = DOMAIN_LABELS.get(host, host)
+            found[u] = {"url": u, "domain": host, "site": site, "label": clean_lbl[:70]}
+        elif clean_lbl and not found[u]["label"]:
+            found[u]["label"] = clean_lbl[:70]
+
+    for m in messages:
+        txt = m.get("text") or ""
+        for lbl, u in MD_LINK_REGEX.findall(txt):
+            _add(u, lbl)
+        for u in URL_REGEX.findall(txt):
+            _add(u, "")
+
+    return list(found.values())[:12]
+
+
+def _clean_heading_candidate(raw: str) -> str:
+    s = re.sub(r"^[#*\s\-•\d.)、]+", "", raw or "").strip()
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"[*_`~]+", "", s)
+    s = re.sub(r"^[\U0001F300-\U0001FAFF\u2600-\u27BF⏰📌🔥✨💡✅⚠️🚀📖🏛️🌧️💻🔗🎙️📄]+\s*", "", s)
+    s = re.sub(r"^(?:重點摘要|今日重點摘要|核心摘要|摘要)\s*[：:｜|—-]?\s*", "", s)
+    s = re.sub(r"\s+", " ", s).strip(" ：:｜|—-「」")
+    return s
+
+
+def _extract_topic_from_assistant(reply: str) -> str:
+    """Extract the most informative topic headline from Gemini's first assistant response."""
+    if not reply:
+        return ""
+
+    # 1. Check specific non-generic Markdown headings (# / ## / ###)
+    for m in re.finditer(r"(?m)^#{1,3}\s+(.+)$", reply[:2500]):
+        cand = _clean_heading_candidate(m.group(1))
+        if len(cand) >= 5 and cand.lower() not in GENERIC_HEADINGS and not any(g == cand for g in GENERIC_HEADINGS):
+            # Ignore headings that are just "今日重點摘要（2026年...）"
+            if re.match(r"^(?:今日)?重點摘要(?:[（(].*[）)])?$", cand):
+                continue
+            return cand[:52]
+
+    # 2. Check bold bullet points right inside 重點摘要 (e.g., "- **市場採買與冬至日常**：...")
+    bold_topics: list[str] = []
+    for m in re.finditer(r"(?m)^[-*•]\s*\*\*([^*]{3,28})\*\*\s*[：:]", reply[:2000]):
+        b = _clean_heading_candidate(m.group(1))
+        if b and b not in GENERIC_HEADINGS and b not in bold_topics:
+            bold_topics.append(b)
+        if len(bold_topics) >= 2:
+            break
+    if bold_topics:
+        return "・".join(bold_topics)[:52]
+
+    # 3. Check quoted book/article title 《...》 in first 600 chars
+    qm = re.search(r"《([^》]{2,34})》", reply[:700])
+    if qm:
+        book = qm.group(1).strip()
+        # Try to pair with concise context sentence
+        rest = re.sub(r"[*_`#>\[\]()]", "", reply[:360])
+        rest = re.sub(r"\s+", " ", rest)
+        return f"《{book}》解析與重點" if len(book) <= 24 else f"《{book[:32]}》"
+
+    # 4. First substantive sentence after stripping generic headers
+    lines = [ln.strip() for ln in reply[:1200].splitlines() if ln.strip()]
+    for ln in lines:
+        cleaned = _clean_heading_candidate(ln)
+        if len(cleaned) < 8 or cleaned.lower() in GENERIC_HEADINGS or cleaned.startswith("---"):
+            continue
+        if re.match(r"^(?:今日)?重點摘要", cleaned):
+            continue
+        # Cut at first sentence punctuation if overly long
+        first_sent = re.split(r"[。！？!?]", cleaned)[0].strip()
+        chosen = first_sent if 8 <= len(first_sent) <= 50 else cleaned[:50]
+        return chosen
+    return ""
+
+
+def extract_smart_title(
+    raw_title: str,
+    source: str,
+    messages: list[dict[str, Any]],
+    links: list[dict[str, str]],
+) -> str:
+    """Derive a crisp, topic-focused title (especially for URLs, pasted articles, voice diaries, and verbose prompts)."""
+    title = re.sub(r"\s+", " ", (raw_title or "").strip())
+    first_user = next((m.get("text") or "" for m in messages if m.get("role") == "user"), "")
+    first_ai = next((m.get("text") or "" for m in messages if m.get("role") == "assistant"), "")
+
+    # Preserve already clean short titles from Antigravity or structured Gemini backup
+    if source in ("antigravity",) and 3 <= len(title) <= 44 and "http" not in title.lower():
+        return title
+    if source == "gemini_web" and 3 <= len(title) <= 44 and not title.startswith(("啊像", "請問", "請幫", "題目設計")):
+        return title
+
+    # Rule 1: Automated scheduled action execution
+    sched_m = re.search(r'<Automated scheduled action execution:\s*"([^"]+)"', first_user)
+    if sched_m:
+        sched_name = sched_m.group(1).strip()
+        sub_topic = _extract_topic_from_assistant(first_ai)
+        if sub_topic and sched_name not in sub_topic:
+            return f"⏰ {sched_name}｜{sub_topic[:36]}"
+        return f"⏰ {sched_name}"
+
+    # Rule 2: Gemini Canvas titled ...
+    if title.lower().startswith("gemini canvas titled "):
+        canvas_name = title[21:].strip()
+        if canvas_name:
+            return f"📄 {canvas_name[:56]}"
+
+    # Detect raw URL / pasted webpage / voice transcript / @skill boilerplate
+    has_raw_url_title = bool(re.match(r"^https?://", title, flags=re.I)) or ("http://" in title.lower()) or ("https://" in title.lower())
+    is_pasted_webpage = any(
+        k in title for k in ("下載APP", "首登", "優惠券", "請輸入關鍵字", "首頁", "立即體驗", "登入", "分享此文", "閱讀更多")
+    )
+    is_voice_ts = bool(re.match(r"^\d{2}:\d{2}\s+", title)) or source == "gemini_voice"
+    is_skill_cmd = title.startswith("@") or title.startswith("## Triggered")
+
+    # Rule 3: Article / Web Link / Pasted Webpage
+    if has_raw_url_title or is_pasted_webpage or (links and (len(title) > 52 or is_skill_cmd)):
+        ai_topic = _extract_topic_from_assistant(first_ai)
+        # Prefer explicit Markdown link label if meaningful
+        best_link = next((lk for lk in links if lk.get("label") and len(lk["label"]) >= 5), None)
+        site_tag = links[0]["site"] if links else ("誠品線上" if "誠品線上" in title else "網頁文章")
+        if ai_topic:
+            prefix = "📖 " if any(k in ai_topic for k in ("《", "書", "閱讀")) else "🔗 "
+            if site_tag and site_tag not in ai_topic and len(site_tag) <= 10 and not re.search(r"\.[a-z]{2,}$", site_tag):
+                return f"{prefix}{ai_topic[:42]}（{site_tag}）"
+            return f"{prefix}{ai_topic[:48]}"
+        if best_link:
+            return f"🔗 {best_link['label'][:46]}"
+
+    # Rule 4: Voice transcript / @skill / triggered query
+    if is_voice_ts or is_skill_cmd:
+        ai_topic = _extract_topic_from_assistant(first_ai)
+        if ai_topic:
+            prefix = "🎙️ " if is_voice_ts else "✨ "
+            return f"{prefix}{ai_topic[:48]}"
+
+    # Rule 5: Verbose prompt (> 42 chars or conversational filler preamble)
+    filler_re = re.compile(
+        r"^(?:你好[，,。!\s]*|請問[一下，,\s]*|請幫我|幫我|請你|我想請問|我想|麻煩你|推薦所有|教導|啊像今天[，,\s]*譬如說|由\s*您\s*傳送\s*[:：]\s*)"
+    )
+    if len(title) > 42 or filler_re.match(title):
+        # First try quoted book/doc title in prompt
+        qm = re.search(r"《([^》]{3,32})》", title)
+        if qm:
+            return f"📖 《{qm.group(1)}》"
+        # Next check if assistant has a sharp specific heading or bold summary
+        ai_topic = _extract_topic_from_assistant(first_ai)
+        if ai_topic and len(ai_topic) >= 6:
+            # Avoid replacing a super-clear question with a generic fragment
+            if not re.match(r"^(?:好的|以下|當然|可以|針對)", ai_topic):
+                return ai_topic[:50]
+        # Clean filler prefixes from prompt itself
+        trimmed = filler_re.sub("", title).strip(" ，,。：:？?")
+        trimmed = URL_REGEX.sub("", trimmed).strip()
+        first_clause = re.split(r"[。！？\n]", trimmed)[0].strip()
+        if len(first_clause) >= 8:
+            return first_clause[:48] + ("…" if len(first_clause) > 48 else "")
+
+    cleaned = URL_REGEX.sub("", title).strip() or title
+    return cleaned[:52] + ("…" if len(cleaned) > 52 else "")
+
+
+def extract_topics(
+    title: str,
+    project: str,
+    category: str,
+    messages: list[dict[str, Any]],
+    links: list[dict[str, str]],
+) -> list[str]:
+    """Extract 3-8 clean topic keywords for period-based Topic Word Clouds."""
+    scores: Counter[str] = Counter()
+
+    # Combine title (high weight) + summary/first turns (normal weight)
+    title_low = (title or "").lower()
+    body_sample = " ".join((m.get("text") or "")[:900] for m in messages[:4])
+    body_low = body_sample.lower()
+
+    # 1. Curated high-signal topic dictionary
+    for topic_name, kws in TOPIC_DICT:
+        hits = 0
+        for kw in kws:
+            if kw in title_low:
+                hits += 3
+            elif kw in body_low:
+                hits += 1
+        if hits > 0:
+            scores[topic_name] += hits
+
+    # 2. Quoted titles 《...》 (book/article/course names)
+    for q in re.findall(r"《([^》]{2,14})》", f"{title} {body_sample[:1200]}"):
+        q_clean = q.strip()
+        if q_clean and q_clean not in TOPIC_STOPWORDS and not q_clean.startswith("http"):
+            scores[q_clean] += 3
+
+    # 3. Clean meaningful project name
+    if project and project not in TOPIC_STOPWORDS and len(project) <= 18:
+        scores[project] += 2
+
+    # 4. Recognized website / media source from links
+    for lk in links[:3]:
+        site = lk.get("site", "")
+        if site and site in DOMAIN_LABELS.values() and site not in ("Google 文件", "Google 雲端"):
+            scores[site] += 2
+
+    # Ensure every record has at least 2 topics (fallback to category)
+    top_topics = [t for t, _ in scores.most_common(7)]
+    if len(top_topics) < 2 and category and category not in TOPIC_STOPWORDS and category not in top_topics:
+        top_topics.append(category)
+    return top_topics[:7]
+
+
+def get_period_keys(d: dt.datetime) -> dict[str, str]:
+    iso_year, iso_week, _ = d.isocalendar()
+    q = (d.month - 1) // 3 + 1
+    half = "H1" if d.month <= 6 else "H2"
+    return {
+        "week": f"{iso_year}-W{iso_week:02d}",
+        "month": d.strftime("%Y-%m"),
+        "quarter": f"{d.year}-Q{q}",
+        "half_year": f"{d.year}-{half}",
+        "year": str(d.year),
+    }
+
+
+def enrich_record(rec: dict[str, Any]) -> dict[str, Any]:
+    """Upgrade an existing or newly built conversation record with smart title, links, topics, and period keys."""
+    messages = rec.get("messages") or []
+    drive_url = rec.get("drive_url") or ""
+    links = extract_links(messages, drive_url=drive_url)
+
+    # Use raw first prompt as fallback seed when reprocessing previously truncated raw titles
+    seed_title = rec.get("raw_title") or rec.get("title") or ""
+    smart_title = extract_smart_title(seed_title, rec.get("source", ""), messages, links)
+    category = classify_category(smart_title, rec.get("project", ""), rec.get("summary", ""))
+    topics = extract_topics(smart_title, rec.get("project", ""), category, messages, links)
+
+    updated_dt = parse_timestamp(rec.get("updated_at")) or parse_timestamp(rec.get("date")) or now_taipei()
+    periods = get_period_keys(updated_dt)
+
+    rec["raw_title"] = seed_title[:120]
+    rec["title"] = smart_title
+    rec["category"] = category
+    rec["links"] = links
+    rec["topics"] = topics
+    rec["week"] = periods["week"]
+    rec["month"] = periods["month"]
+    rec["quarter"] = periods["quarter"]
+    rec["half_year"] = periods["half_year"]
+    rec["year"] = periods["year"]
+    return rec
+
+
 def build_record(
     *,
     rec_id: str,
@@ -1046,11 +1397,12 @@ def build_record(
     drive_url: str = "",
     external_id: str = "",
 ) -> dict[str, Any]:
-    return {
+    rec = {
         "id": rec_id,
         "external_id": external_id,
         "source": source,
         "source_label": source_label,
+        "raw_title": title[:120],
         "title": title,
         "project": project,
         "category": category,
@@ -1068,6 +1420,7 @@ def build_record(
         "messages": messages,
         "drive_url": drive_url,
     }
+    return enrich_record(rec)
 
 
 def merge_records(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1385,9 +1738,30 @@ const { webcrypto } = require('crypto');
         assert zh_rec["time"] == "21:58" and zh_rec["turn_count"] == 4, f"Unexpected zh Takeout record: {zh_rec}"
         en_rec = [r for r in parsed_recs if r["date"] == "2026-12-26"][0]
         assert en_rec["time"] == "21:15" and en_rec["turn_count"] == 2, f"Unexpected en Takeout record: {en_rec}"
+        # Verify smart title & article link extraction on raw URL prompt
+        url_rec = build_record(
+            rec_id="test:url",
+            source="takeout",
+            source_label="Gemini Takeout",
+            title="https://view.inews.qq.com/a/20261221A0HE7400",
+            project="Gemini Takeout 歸檔",
+            category="其他對話",
+            created_dt=now_taipei(),
+            updated_dt=now_taipei(),
+            step_count=2,
+            messages=[
+                {"role": "user", "time": "22:00", "at": now_taipei().isoformat(), "text": "https://view.inews.qq.com/a/20261221A0HE7400"},
+                {"role": "assistant", "time": "22:00", "at": now_taipei().isoformat(), "text": "### 重點摘要\nAnthropic 宣布自下一代 Claude Opus 模型起，全面禁止外部預訓練研究。"},
+            ],
+            summary="Anthropic 宣布...",
+        )
+        assert not url_rec["title"].lower().startswith("http"), f"URL title was not extracted: {url_rec['title']}"
+        assert url_rec["links"] and url_rec["links"][0]["site"] == "騰訊新聞", f"Links missing: {url_rec['links']}"
+        assert "Claude" in url_rec["topics"] and url_rec["quarter"] and url_rec["half_year"] and url_rec["week"], f"Topics/periods missing: {url_rec}"
+        print(f"[self-test] Smart title/link/topic verified OK -> {url_rec['title']} | topics={url_rec['topics']}")
         print("[self-test] Takeout ZIP (zh-TW HTML session grouping + EN JSON + non-Gemini filtering) verified OK!")
 
-    print("[self-test] ALL CHECKS PASSED (Python + WebCrypto AES-256-GCM + Takeout ZIP + wrong-password rejection).")
+    print("[self-test] ALL CHECKS PASSED (Python + WebCrypto AES-256-GCM + Takeout ZIP + Smart Topics + wrong-password rejection).")
     return 0
 
 
@@ -1401,6 +1775,7 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, default=Path("data"), help="Output directory (default: data)")
     parser.add_argument("--password", type=str, default=None, help="Encryption passphrase (or env ARCHIVE_PASSWORD)")
     parser.add_argument("--merge-existing", action="store_true", help="Merge with existing encrypted archive")
+    parser.add_argument("--reprocess-existing", action="store_true", help="Re-run smart title, link, topic, and period enrichment on existing archive")
     parser.add_argument("--self-test", action="store_true", help="Run crypto & WebCrypto interoperability self-test")
     parser.add_argument("--audit", action="store_true", help="Audit repo for zero plaintext leakage")
     args = parser.parse_args()
@@ -1445,7 +1820,7 @@ def main() -> int:
 
     existing: list[dict[str, Any]] = []
     enc_path = args.output_dir / "archive.enc.json"
-    if args.merge_existing and enc_path.exists():
+    if (args.merge_existing or args.reprocess_existing) and enc_path.exists():
         try:
             old_env = json.loads(enc_path.read_text(encoding="utf-8"))
             old_data = decrypt_payload(old_env, password)
@@ -1455,6 +1830,13 @@ def main() -> int:
             print(f"[warn] Could not decrypt existing archive for merge ({exc}); rebuilding from current inputs.")
 
     merged = merge_records(existing, incoming)
+    if args.reprocess_existing:
+        merged = [enrich_record(r) for r in merged]
+        print(f"[build] Re-enriched smart titles, links, topics, and periods for {len(merged)} conversations.")
+    else:
+        for r in merged:
+            if "topics" not in r or "week" not in r:
+                enrich_record(r)
     print(f"[build] Total merged conversations: {len(merged)}")
 
     payload = {

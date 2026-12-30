@@ -1,8 +1,10 @@
 /**
- * Gemini & Antigravity Encrypted Archive Web App
- * - Zero-Knowledge Browser-Native AES-256-GCM + PBKDF2-HMAC-SHA256 + GZIP Decryption
- * - Interactive Date Calendar Heatmap, Timeline / Monthly / Project Views
- * - Full-Text Search with Keyword Highlighting, Markdown Transcript Reader, Export & Re-Encrypt Tool
+ * Gemini & Antigravity Encrypted Archive Web App (v2.1)
+ * - Ultra-Compact Top Header & Collapsible Panels
+ * - Period Granularity Filtering: 全部 / 每週 / 每月 / 每季 / 每半年 / 每年
+ * - Dynamic Interactive Topic Word Cloud per Selected Time Period
+ * - True Full-Page Editorial Reading View (Single Conversation + Entire Day Continuous Mode)
+ * - Extracted Article / Web Link Panel & Left Quick-Jump Outline
  */
 
 (function () {
@@ -17,22 +19,31 @@
     archive: null,
     conversations: [],
     filtered: [],
+    renderLimit: 80,
     currentConvIndex: -1,
+    readerMode: "single", // "single" | "daily"
+    readerDayDate: null,
+    readerDayConvs: [],
+    readerFontSize: 16,
+    readerWide: false,
     view: "timeline",
     source: "all",
     category: "all",
-    month: "all",
     slot: "all",
+    onlyLinks: false,
+    periodGranularity: "all", // all | week | month | quarter | half_year | year
+    periodValue: "all",
+    availablePeriods: [],
+    selectedTopic: null,
     selectedDate: null,
     sort: "newest",
     query: "",
   };
 
-  // DOM helpers
   const $ = (id) => document.getElementById(id);
 
   // ---------------------------------------------------------------------------
-  // Base64 & Web Crypto AES-256-GCM + GZIP helpers
+  // Web Crypto AES-256-GCM + GZIP helpers
   // ---------------------------------------------------------------------------
 
   function base64ToBytes(b64) {
@@ -58,7 +69,7 @@
       const buf = await new Response(stream).arrayBuffer();
       return new TextDecoder("utf-8").decode(buf);
     }
-    throw new Error("您的瀏覽器版本過舊，請使用新版 Chrome / Edge / Safari / Firefox 開啟。");
+    throw new Error("請使用新版 Chrome / Edge / Safari / Firefox 開啟。");
   }
 
   async function gzipString(str) {
@@ -74,35 +85,21 @@
 
   async function decryptArchiveEnvelope(envelope, password) {
     const enc = new TextEncoder();
-    const salt = base64ToBytes(envelope.salt);
-    const iv = base64ToBytes(envelope.iv);
-    const ciphertext = base64ToBytes(envelope.ciphertext);
-    const iterations = Number(envelope.iterations || 210000);
-
-    const baseKey = await window.crypto.subtle.importKey(
-      "raw",
-      enc.encode(password),
-      "PBKDF2",
-      false,
-      ["deriveKey"]
-    );
+    const baseKey = await window.crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]);
     const aesKey = await window.crypto.subtle.deriveKey(
-      { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+      { name: "PBKDF2", salt: base64ToBytes(envelope.salt), iterations: Number(envelope.iterations || 210000), hash: "SHA-256" },
       baseKey,
       { name: "AES-GCM", length: 256 },
       false,
       ["decrypt"]
     );
     const plainBuf = await window.crypto.subtle.decrypt(
-      { name: "AES-GCM", iv },
+      { name: "AES-GCM", iv: base64ToBytes(envelope.iv) },
       aesKey,
-      ciphertext
+      base64ToBytes(envelope.ciphertext)
     );
     const plainBytes = new Uint8Array(plainBuf);
-    const jsonStr =
-      envelope.compression === "gzip"
-        ? await gunzipBytes(plainBytes)
-        : new TextDecoder("utf-8").decode(plainBytes);
+    const jsonStr = envelope.compression === "gzip" ? await gunzipBytes(plainBytes) : new TextDecoder("utf-8").decode(plainBytes);
     return JSON.parse(jsonStr);
   }
 
@@ -114,13 +111,7 @@
     const iv = window.crypto.getRandomValues(new Uint8Array(12));
     const iterations = 210000;
 
-    const baseKey = await window.crypto.subtle.importKey(
-      "raw",
-      new TextEncoder().encode(password),
-      "PBKDF2",
-      false,
-      ["deriveKey"]
-    );
+    const baseKey = await window.crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
     const aesKey = await window.crypto.subtle.deriveKey(
       { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
       baseKey,
@@ -128,11 +119,7 @@
       false,
       ["encrypt"]
     );
-    const ctBuf = await window.crypto.subtle.encrypt(
-      { name: "AES-GCM", iv },
-      aesKey,
-      dataBytes
-    );
+    const ctBuf = await window.crypto.subtle.encrypt({ name: "AES-GCM", iv }, aesKey, dataBytes);
     return {
       schema_version: "2.0",
       cipher: "AES-256-GCM",
@@ -147,7 +134,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Safe HTML Escaping & Lightweight Markdown Renderer
+  // Formatting, Period Helpers & Safe Markdown Renderer
   // ---------------------------------------------------------------------------
 
   function escapeHtml(s) {
@@ -170,10 +157,56 @@
     }
   }
 
+  function computeIsoWeek(isoDate) {
+    const [y, m, d] = isoDate.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    const dayNum = dt.getUTCDay() || 7;
+    dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil((((dt - yearStart) / 86400000) + 1) / 7);
+    return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+  }
+
+  function getConvPeriodKey(conv, granularity) {
+    if (granularity === "all") return "all";
+    if (conv[granularity]) return conv[granularity];
+    const d = conv.date || "";
+    if (!d || d.length < 10) return "unknown";
+    const y = d.slice(0, 4);
+    const mo = Number(d.slice(5, 7));
+    if (granularity === "year") return y;
+    if (granularity === "half_year") return `${y}-${mo <= 6 ? "H1" : "H2"}`;
+    if (granularity === "quarter") return `${y}-Q${Math.floor((mo - 1) / 3) + 1}`;
+    if (granularity === "month") return d.slice(0, 7);
+    if (granularity === "week") return computeIsoWeek(d);
+    return "all";
+  }
+
+  function formatPeriodLabel(granularity, value) {
+    if (granularity === "all" || value === "all") return "全部期間";
+    if (granularity === "year") return `${value} 年`;
+    if (granularity === "half_year") {
+      const [y, h] = value.split("-");
+      return `${y} ${h === "H1" ? "上半年 (1–6月)" : "下半年 (7–12月)"}`;
+    }
+    if (granularity === "quarter") {
+      const [y, q] = value.split("-");
+      const qMap = { Q1: "Q1 (1–3月)", Q2: "Q2 (4–6月)", Q3: "Q3 (7–9月)", Q4: "Q4 (10–12月)" };
+      return `${y} ${qMap[q] || q}`;
+    }
+    if (granularity === "month") {
+      const [y, m] = value.split("-");
+      return `${y} 年 ${Number(m)} 月`;
+    }
+    if (granularity === "week") {
+      return `${value} 週`;
+    }
+    return value;
+  }
+
   function renderMarkdown(rawText) {
     const src = String(rawText || "").replace(/\r\n/g, "\n");
     const codeBlocks = [];
-    // Extract fenced code blocks first
     let text = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = codeBlocks.length;
       codeBlocks.push({ lang: lang || "", code: code.replace(/\n$/, "") });
@@ -194,19 +227,17 @@
 
     const inlineFormat = (line) => {
       let s = escapeHtml(line);
-      // Inline code
       s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
-      // Links [text](https://...)
       s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-      // Bold & italic
+      // Auto-link bare URLs not already inside href=""
+      s = s.replace(/(^|[\s(（])(https?:\/\/[^\s<>")）]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
       s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
       s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
       return s;
     };
 
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const trimmed = line.trim();
+      const trimmed = lines[i].trim();
 
       if (trimmed.startsWith("\u0000CODEBLOCK_") && trimmed.endsWith("\u0000")) {
         closeLists();
@@ -218,12 +249,8 @@
         continue;
       }
 
-      if (!trimmed) {
-        closeLists();
-        continue;
-      }
+      if (!trimmed) { closeLists(); continue; }
 
-      // Markdown table detection
       if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
         const cells = trimmed.slice(1, -1).split("|").map((c) => c.trim());
         const nextLine = (lines[i + 1] || "").trim();
@@ -231,7 +258,7 @@
           closeLists();
           inTable = true;
           htmlParts.push("<table><thead><tr>" + cells.map((c) => `<th>${inlineFormat(c)}</th>`).join("") + "</tr></thead><tbody>");
-          i++; // skip separator
+          i++;
           continue;
         }
         if (inTable) {
@@ -246,14 +273,19 @@
       const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
       if (hMatch) {
         closeLists();
-        const level = hMatch[1].length;
-        htmlParts.push(`<h${level}>${inlineFormat(hMatch[2])}</h${level}>`);
+        htmlParts.push(`<h${hMatch[1].length}>${inlineFormat(hMatch[2])}</h${hMatch[1].length}>`);
         continue;
       }
 
       if (trimmed.startsWith("> ")) {
         closeLists();
         htmlParts.push(`<blockquote>${inlineFormat(trimmed.slice(2))}</blockquote>`);
+        continue;
+      }
+
+      if (/^---+$/.test(trimmed)) {
+        closeLists();
+        htmlParts.push("<hr>");
         continue;
       }
 
@@ -291,7 +323,7 @@
     el.textContent = msg;
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2400);
   }
 
   function syncThemeButton() {
@@ -315,7 +347,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Data Loading & Unlock Flow
+  // Load & Unlock Flow
   // ---------------------------------------------------------------------------
 
   async function loadPublicData() {
@@ -324,20 +356,17 @@
       fetch(`data/manifest.json${cacheBust}`),
       fetch(`data/archive.enc.json${cacheBust}`),
     ]);
-    if (!mRes.ok || !eRes.ok) {
-      throw new Error("無法載入加密資料檔，請稍後重新整理。");
-    }
+    if (!mRes.ok || !eRes.ok) throw new Error("無法載入加密資料檔，請稍後重新整理。");
     state.manifest = await mRes.json();
     state.envelope = await eRes.json();
 
     const stats = state.manifest.stats || {};
-    $("topbar-updated").textContent = state.manifest.updated_at_display || "已同步";
+    $("topbar-updated").textContent = (state.manifest.updated_at_display || "已同步").replace(" (UTC+8)", "");
     $("vault-total-convs").textContent = String(stats.total_conversations ?? "0");
     $("vault-total-turns").textContent = String(stats.total_turns ?? "0");
     $("vault-active-days").textContent = String(stats.active_days ?? "0");
     const dr = stats.date_range || {};
-    $("vault-date-range").textContent =
-      dr.earliest && dr.latest ? `${dr.earliest.slice(0, 7)} → ${dr.latest.slice(0, 7)}` : "—";
+    $("vault-date-range").textContent = dr.earliest && dr.latest ? `${dr.earliest.slice(0, 7)} → ${dr.latest.slice(0, 7)}` : "—";
   }
 
   async function unlockWithPassword(password, rememberSession) {
@@ -351,14 +380,11 @@
       const decrypted = await decryptArchiveEnvelope(state.envelope, password);
       state.archive = decrypted;
       state.conversations = Array.isArray(decrypted.conversations) ? decrypted.conversations : [];
-      if (rememberSession) {
-        sessionStorage.setItem(SESSION_PW_KEY, password);
-      } else {
-        sessionStorage.removeItem(SESSION_PW_KEY);
-      }
+      if (rememberSession) sessionStorage.setItem(SESSION_PW_KEY, password);
+      else sessionStorage.removeItem(SESSION_PW_KEY);
       enterWorkspace();
-      showToast(`已成功解鎖 ${state.conversations.length} 筆對話紀錄`);
-    } catch (err) {
+      showToast(`已解鎖 ${state.conversations.length} 筆對話紀錄`);
+    } catch {
       sessionStorage.removeItem(SESSION_PW_KEY);
       errEl.textContent = "密碼錯誤或密文驗證失敗，請重新確認密碼。";
       errEl.classList.remove("hidden");
@@ -380,107 +406,195 @@
     sessionStorage.removeItem(SESSION_PW_KEY);
     closeReader();
     $("workspace").classList.add("hidden");
-    $("btn-export-md").classList.add("hidden");
-    $("btn-change-pw").classList.add("hidden");
-    $("btn-lock").classList.add("hidden");
+    ["inline-kpis", "btn-toggle-cloud", "btn-toggle-heatmap", "btn-export-md", "btn-change-pw", "btn-lock"].forEach((id) =>
+      $(id).classList.add("hidden")
+    );
     $("vault-screen").classList.remove("hidden");
     $("unlock-password").value = "";
     $("unlock-password").focus();
-    showToast("已安全上鎖並清除記憶體中的解密資料");
+    showToast("已安全上鎖");
   }
 
   // ---------------------------------------------------------------------------
-  // Workspace Rendering: KPIs, Heatmap, Filters, Views
+  // Workspace Initialization & Period Selector
   // ---------------------------------------------------------------------------
 
   function enterWorkspace() {
     $("vault-screen").classList.add("hidden");
     $("workspace").classList.remove("hidden");
-    $("btn-export-md").classList.remove("hidden");
-    $("btn-change-pw").classList.remove("hidden");
-    $("btn-lock").classList.remove("hidden");
+    ["inline-kpis", "btn-toggle-cloud", "btn-toggle-heatmap", "btn-export-md", "btn-change-pw", "btn-lock"].forEach((id) =>
+      $(id).classList.remove("hidden")
+    );
+    $("btn-toggle-cloud").classList.add("active-toggle");
 
     const convs = state.conversations;
     const totalTurns = convs.reduce((acc, c) => acc + (c.turn_count || 0), 0);
     const agyCount = convs.filter((c) => c.source === "antigravity").length;
     const gemCount = convs.filter((c) => c.source !== "antigravity").length;
+    const daysCount = new Set(convs.map((c) => c.date).filter(Boolean)).size;
 
     $("kpi-total").textContent = String(convs.length);
     $("kpi-turns").textContent = String(totalTurns);
+    $("kpi-days").textContent = String(daysCount);
     $("kpi-agy").textContent = String(agyCount);
     $("kpi-gem").textContent = String(gemCount);
 
-    populateFilterDropdowns();
+    populateCategoryDropdown();
+    rebuildPeriodSelector();
     renderHeatmap();
     applyFiltersAndRender();
   }
 
-  function populateFilterDropdowns() {
+  function populateCategoryDropdown() {
     const cats = new Map();
-    const months = new Map();
-    for (const c of state.conversations) {
-      cats.set(c.category, (cats.get(c.category) || 0) + 1);
-      months.set(c.month, (months.get(c.month) || 0) + 1);
-    }
-
-    const catSel = $("filter-category");
-    catSel.innerHTML = '<option value="all">全部主題分類</option>';
+    for (const c of state.conversations) cats.set(c.category, (cats.get(c.category) || 0) + 1);
+    const sel = $("filter-category");
+    sel.innerHTML = '<option value="all">全部分類</option>';
     [...cats.entries()]
       .sort((a, b) => b[1] - a[1])
       .forEach(([k, v]) => {
         const opt = document.createElement("option");
         opt.value = k;
         opt.textContent = `${k} (${v})`;
-        catSel.appendChild(opt);
-      });
-
-    const monSel = $("filter-month");
-    monSel.innerHTML = '<option value="all">全部月份</option>';
-    [...months.entries()]
-      .sort((a, b) => b[0].localeCompare(a[0]))
-      .forEach(([k, v]) => {
-        const opt = document.createElement("option");
-        opt.value = k;
-        opt.textContent = `${k} (${v} 筆)`;
-        monSel.appendChild(opt);
+        sel.appendChild(opt);
       });
   }
+
+  function rebuildPeriodSelector() {
+    const gran = state.periodGranularity;
+    const navEl = $("period-nav");
+    const sel = $("period-select");
+
+    if (gran === "all") {
+      navEl.classList.add("hidden");
+      state.periodValue = "all";
+      state.availablePeriods = [];
+      return;
+    }
+
+    const counts = new Map();
+    for (const c of state.conversations) {
+      const k = getConvPeriodKey(c, gran);
+      if (k && k !== "unknown") counts.set(k, (counts.get(k) || 0) + 1);
+    }
+
+    const sortedKeys = [...counts.keys()].sort((a, b) => b.localeCompare(a));
+    state.availablePeriods = sortedKeys;
+
+    sel.innerHTML = "";
+    sortedKeys.forEach((k) => {
+      const opt = document.createElement("option");
+      opt.value = k;
+      opt.textContent = `${formatPeriodLabel(gran, k)} (${counts.get(k)} 筆)`;
+      sel.appendChild(opt);
+    });
+
+    if (!sortedKeys.includes(state.periodValue)) {
+      state.periodValue = sortedKeys[0] || "all";
+    }
+    sel.value = state.periodValue;
+    navEl.classList.remove("hidden");
+    syncPeriodNavButtons();
+  }
+
+  function syncPeriodNavButtons() {
+    const idx = state.availablePeriods.indexOf(state.periodValue);
+    // sortedKeys[0] is newest, last is oldest
+    $("btn-period-next").disabled = idx <= 0;
+    $("btn-period-prev").disabled = idx < 0 || idx >= state.availablePeriods.length - 1;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Dynamic Topic Word Cloud (Scales per Active Time Period)
+  // ---------------------------------------------------------------------------
+
+  function renderTopicWordCloud(baseList) {
+    const box = $("wordcloud-box");
+    const lbl = $("cloud-period-label");
+    const periodText = state.selectedDate
+      ? `日期 ${state.selectedDate}`
+      : formatPeriodLabel(state.periodGranularity, state.periodValue);
+
+    lbl.textContent = `${periodText} · 共 ${baseList.length} 筆對話 · 點選主題即時篩選`;
+    box.innerHTML = "";
+
+    const counts = new Map();
+    for (const c of baseList) {
+      const topics = Array.isArray(c.topics) && c.topics.length ? c.topics : [c.category].filter(Boolean);
+      const seenInConv = new Set();
+      for (const t of topics) {
+        if (!t || seenInConv.has(t)) continue;
+        seenInConv.add(t);
+        counts.set(t, (counts.get(t) || 0) + 1);
+      }
+    }
+
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 36);
+    if (!sorted.length) {
+      box.innerHTML = '<span class="panel-caption">此時間段尚無主題詞資料</span>';
+      return;
+    }
+
+    const maxCnt = sorted[0][1];
+    const minCnt = sorted[sorted.length - 1][1];
+    const span = Math.max(1, maxCnt - minCnt);
+
+    // Deterministic visual interleaving so largest words sit harmoniously near center/spread
+    const arranged = [];
+    sorted.forEach((entry, i) => {
+      if (i % 2 === 0) arranged.push(entry);
+      else arranged.unshift(entry);
+    });
+
+    const frag = document.createDocumentFragment();
+    arranged.forEach(([topic, cnt], idx) => {
+      const ratio = (cnt - minCnt) / span;
+      const fontSizeRem = (0.78 + Math.pow(ratio, 0.72) * 1.05).toFixed(2);
+      const colorIdx = idx % 6;
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `wc-word wc-c${colorIdx}${state.selectedTopic === topic ? " active" : ""}`;
+      btn.style.fontSize = `${fontSizeRem}rem`;
+      btn.title = `${topic}：${cnt} 筆對話`;
+      btn.innerHTML = `<span>${escapeHtml(topic)}</span><span class="wc-count">${cnt}</span>`;
+      btn.addEventListener("click", () => {
+        state.selectedTopic = state.selectedTopic === topic ? null : topic;
+        applyFiltersAndRender();
+      });
+      frag.appendChild(btn);
+    });
+    box.appendChild(frag);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Collapsible Activity Calendar Heatmap
+  // ---------------------------------------------------------------------------
 
   function renderHeatmap() {
     const grid = $("heatmap-grid");
     grid.innerHTML = "";
     const dateCounts = {};
-    for (const c of state.conversations) {
-      dateCounts[c.date] = (dateCounts[c.date] || 0) + 1;
-    }
+    for (const c of state.conversations) dateCounts[c.date] = (dateCounts[c.date] || 0) + 1;
 
-    const monthsSet = new Set(state.conversations.map((c) => c.month).filter(Boolean));
-    const sortedMonths = [...monthsSet].sort();
-    if (!sortedMonths.length) return;
-
+    const sortedMonths = [...new Set(state.conversations.map((c) => c.month).filter(Boolean))].sort();
     for (const ym of sortedMonths) {
       const [y, m] = ym.split("-").map(Number);
       const daysInMonth = new Date(y, m, 0).getDate();
-      const firstDow = new Date(y, m - 1, 1).getDay(); // 0=Sun
+      const firstDow = new Date(y, m - 1, 1).getDay();
 
       const mWrap = document.createElement("div");
       mWrap.className = "hm-month";
-      const lbl = document.createElement("div");
-      lbl.className = "hm-month-label";
-      lbl.textContent = ym;
-      mWrap.appendChild(lbl);
+      mWrap.innerHTML = `<div class="hm-month-label">${ym}</div>`;
 
       const daysGrid = document.createElement("div");
       daysGrid.className = "hm-days";
-
-      // Leading empty spacers for calendar weekday alignment
       for (let pad = 0; pad < firstDow; pad++) {
-        const spacer = document.createElement("span");
-        spacer.className = "cell";
-        spacer.style.visibility = "hidden";
-        daysGrid.appendChild(spacer);
+        const sp = document.createElement("span");
+        sp.className = "cell";
+        sp.style.visibility = "hidden";
+        daysGrid.appendChild(sp);
       }
-
       for (let d = 1; d <= daysInMonth; d++) {
         const iso = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
         const cnt = dateCounts[iso] || 0;
@@ -489,7 +603,6 @@
         btn.type = "button";
         btn.className = `cell lv${lv}${state.selectedDate === iso ? " selected" : ""}`;
         btn.title = `${iso}：${cnt} 筆對話`;
-        btn.setAttribute("aria-label", `${iso}，${cnt} 筆對話`);
         btn.addEventListener("click", () => {
           state.selectedDate = state.selectedDate === iso ? null : iso;
           renderHeatmap();
@@ -500,33 +613,47 @@
       mWrap.appendChild(daysGrid);
       grid.appendChild(mWrap);
     }
-
-    $("btn-clear-date").classList.toggle("hidden", !state.selectedDate);
-    $("heatmap-hint").textContent = state.selectedDate
-      ? `目前鎖定日期：${state.selectedDate}（再次點選或按右側按鈕即可檢視全部）`
-      : "點選任一日期方塊即可快速篩選當天所有對話";
   }
+
+  // ---------------------------------------------------------------------------
+  // Filtering & Timeline Rendering
+  // ---------------------------------------------------------------------------
 
   function applyFiltersAndRender() {
     const q = state.query.trim().toLowerCase();
-    let list = state.conversations.filter((c) => {
+
+    // Base list (filtered by period, source, category, slot, links, date, search — BEFORE selectedTopic so word cloud stays rich)
+    const baseList = state.conversations.filter((c) => {
       if (state.source !== "all" && c.source !== state.source) return false;
       if (state.category !== "all" && c.category !== state.category) return false;
-      if (state.month !== "all" && c.month !== state.month) return false;
       if (state.slot !== "all" && c.time_slot !== state.slot) return false;
+      if (state.onlyLinks && !(c.links && c.links.length)) return false;
       if (state.selectedDate && c.date !== state.selectedDate) return false;
+      if (state.periodGranularity !== "all" && state.periodValue !== "all") {
+        if (getConvPeriodKey(c, state.periodGranularity) !== state.periodValue) return false;
+      }
       if (q) {
         const metaMatch =
           (c.title || "").toLowerCase().includes(q) ||
           (c.project || "").toLowerCase().includes(q) ||
           (c.category || "").toLowerCase().includes(q) ||
           (c.summary || "").toLowerCase().includes(q) ||
-          (c.date || "").includes(q);
+          (c.date || "").includes(q) ||
+          (c.topics || []).some((t) => t.toLowerCase().includes(q)) ||
+          (c.links || []).some((l) => (l.url + " " + l.label + " " + l.site).toLowerCase().includes(q));
         if (metaMatch) return true;
         return (c.messages || []).some((m) => (m.text || "").toLowerCase().includes(q));
       }
       return true;
     });
+
+    // Update Word Cloud for the current time period!
+    renderTopicWordCloud(baseList);
+
+    // Apply selectedTopic filter
+    let list = state.selectedTopic
+      ? baseList.filter((c) => (c.topics || []).includes(state.selectedTopic) || c.category === state.selectedTopic)
+      : baseList.slice();
 
     if (state.sort === "oldest") {
       list.sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || ""));
@@ -537,18 +664,38 @@
     }
 
     state.filtered = list;
+    state.renderLimit = 80;
 
-    const hasActiveFilter =
+    // Update status chips
+    const hasFilter =
       state.source !== "all" ||
       state.category !== "all" ||
-      state.month !== "all" ||
       state.slot !== "all" ||
+      state.onlyLinks ||
+      state.periodGranularity !== "all" ||
+      Boolean(state.selectedTopic) ||
       Boolean(state.selectedDate) ||
       Boolean(q);
 
-    $("btn-reset-filters").classList.toggle("hidden", !hasActiveFilter);
-    $("result-summary").textContent = `顯示 ${list.length} / ${state.conversations.length} 筆對話紀錄`;
-    state.renderLimit = 80;
+    $("btn-reset-filters").classList.toggle("hidden", !hasFilter);
+    $("result-summary").textContent = `顯示 ${list.length} / ${state.conversations.length} 筆對話`;
+
+    const tChip = $("active-topic-chip");
+    if (state.selectedTopic) {
+      tChip.textContent = `主題：${state.selectedTopic} ✕`;
+      tChip.classList.remove("hidden");
+    } else {
+      tChip.classList.add("hidden");
+    }
+
+    const dChip = $("active-date-chip");
+    if (state.selectedDate) {
+      dChip.textContent = `日期：${state.selectedDate} ✕`;
+      dChip.classList.remove("hidden");
+    } else {
+      dChip.classList.add("hidden");
+    }
+
     renderArchiveList(list);
   }
 
@@ -562,26 +709,19 @@
     container.innerHTML = "";
 
     if (!list.length) {
-      container.innerHTML = `
-        <div class="empty-state">
-          <p>找不到符合目前條件的對話紀錄，請嘗試放寬關鍵字或重設篩選條件。</p>
-        </div>
-      `;
+      container.innerHTML = '<div class="empty-state"><p>此時間段或條件下尚無符合的對話紀錄，請嘗試切換期間或重設篩選。</p></div>';
       return;
     }
 
-    const limit = state.renderLimit || 80;
-    const visible = list.slice(0, limit);
-
-    // Group according to active view mode
+    const visible = list.slice(0, state.renderLimit || 80);
     const groups = new Map();
     for (const c of visible) {
-      let key, title, badge;
+      let key, title, badge, isDay = false;
       if (state.view === "monthly") {
         key = c.month || "未分類月份";
         const [y, m] = key.split("-");
         title = y && m ? `${y} 年 ${Number(m)} 月` : key;
-        badge = "月份年鑑";
+        badge = "月份";
       } else if (state.view === "project") {
         key = c.project || "未分類專案";
         title = key;
@@ -590,8 +730,9 @@
         key = c.date || "未知日期";
         title = formatDateZh(key);
         badge = c.weekday || "";
+        isDay = true;
       }
-      if (!groups.has(key)) groups.set(key, { title, badge, items: [] });
+      if (!groups.has(key)) groups.set(key, { key, title, badge, isDay, items: [] });
       groups.get(key).items.push(c);
     }
 
@@ -602,13 +743,26 @@
 
       const hdr = document.createElement("div");
       hdr.className = "group-header";
+      const allDayCount = grp.isDay ? list.filter((x) => x.date === grp.key).length : grp.items.length;
+
       hdr.innerHTML = `
         <h2 class="group-title">
           <span>${escapeHtml(grp.title)}</span>
           ${grp.badge ? `<span class="group-weekday">${escapeHtml(grp.badge)}</span>` : ""}
         </h2>
-        <span class="group-count">${grp.items.length} 筆對話</span>
+        <div class="group-right">
+          <span class="group-count">${allDayCount} 筆對話</span>
+          ${grp.isDay ? `<button type="button" class="btn btn-xs btn-outline btn-open-day" data-day="${escapeHtml(grp.key)}">📖 全頁閱讀當日全部</button>` : ""}
+        </div>
       `;
+
+      const openDayBtn = hdr.querySelector(".btn-open-day");
+      if (openDayBtn) {
+        openDayBtn.addEventListener("click", () => {
+          const dayConvs = list.filter((x) => x.date === grp.key);
+          openDailyFullPage(grp.key, dayConvs);
+        });
+      }
       sec.appendChild(hdr);
 
       const listEl = document.createElement("div");
@@ -621,8 +775,13 @@
         card.tabIndex = 0;
         card.setAttribute("role", "button");
 
-        const timeLabel =
-          state.view === "timeline" ? conv.time : `${conv.date} ${conv.time}`;
+        const timeLabel = state.view === "timeline" ? conv.time : `${conv.date} ${conv.time}`;
+        const linkBadge = conv.links && conv.links.length
+          ? `<span class="tag tag-link">🔗 ${escapeHtml(conv.links[0].site)}${conv.links.length > 1 ? ` +${conv.links.length - 1}` : ""}</span>`
+          : "";
+        const topicHtml = (conv.topics || []).slice(0, 4)
+          .map((t) => `<button type="button" class="topic-chip" data-topic="${escapeHtml(t)}">#${escapeHtml(t)}</button>`)
+          .join("");
 
         card.innerHTML = `
           <div class="conv-top">
@@ -630,21 +789,28 @@
               <span class="tag tag-time">${escapeHtml(timeLabel)}</span>
               <span class="tag tag-src-${escapeHtml(conv.source)}">${escapeHtml(conv.source_label)}</span>
               <span class="tag tag-cat">${escapeHtml(conv.category)}</span>
-              <span class="tag tag-proj">${escapeHtml(conv.project)}</span>
+              ${linkBadge}
             </div>
-            <span class="conv-turns">${conv.turn_count || 0} 輪問答 · ${escapeHtml(conv.time_slot || "")}</span>
+            <span class="conv-turns">${conv.turn_count || 0} 輪 · ${escapeHtml(conv.time_slot || "")}</span>
           </div>
           <h3 class="conv-title">${highlightQuery(conv.title, state.query)}</h3>
           <p class="conv-summary">${highlightQuery(conv.summary, state.query)}</p>
+          ${topicHtml ? `<div class="conv-topics">${topicHtml}</div>` : ""}
         `;
 
-        const open = () => openReader(globalIdx);
+        card.querySelectorAll(".topic-chip").forEach((chip) => {
+          chip.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const t = chip.getAttribute("data-topic");
+            state.selectedTopic = state.selectedTopic === t ? null : t;
+            applyFiltersAndRender();
+          });
+        });
+
+        const open = () => openFullPageReader(globalIdx);
         card.addEventListener("click", open);
         card.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            open();
-          }
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); }
         });
         listEl.appendChild(card);
       });
@@ -656,12 +822,11 @@
     if (list.length > visible.length) {
       const moreWrap = document.createElement("div");
       moreWrap.style.textAlign = "center";
-      moreWrap.style.padding = "20px 0 8px";
-      const remain = list.length - visible.length;
+      moreWrap.style.padding = "18px 0 6px";
       const btnMore = document.createElement("button");
       btnMore.type = "button";
       btnMore.className = "btn btn-outline";
-      btnMore.textContent = `載入更多對話紀錄（尚餘 ${remain} 筆）`;
+      btnMore.textContent = `載入更多對話紀錄（尚餘 ${list.length - visible.length} 筆）`;
       btnMore.addEventListener("click", () => {
         state.renderLimit = (state.renderLimit || 80) + 100;
         renderArchiveList(list);
@@ -674,83 +839,209 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Reader Drawer
+  // True Full-Page Reading View (Single Conversation + Entire Day Mode)
   // ---------------------------------------------------------------------------
 
-  function openReader(idx) {
+  function renderTurnCard(m, turnNum, sourceLabel, fallbackTime, anchorId) {
+    const card = document.createElement("div");
+    card.className = `turn-card ${m.role === "user" ? "turn-user" : "turn-assistant"}`;
+    card.id = anchorId;
+    const roleLabel = m.role === "user" ? "我的提問" : `${sourceLabel} 回覆`;
+    const { html, codeBlocks } = renderMarkdown(m.text);
+
+    card.innerHTML = `
+      <div class="turn-head">
+        <span class="turn-role">#${turnNum} · ${escapeHtml(roleLabel)}</span>
+        <span class="turn-time">${escapeHtml(m.time || fallbackTime || "")}</span>
+      </div>
+      <div class="md-content">${html}</div>
+    `;
+
+    card.querySelectorAll(".code-copy-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const blk = codeBlocks[Number(btn.getAttribute("data-copy-code"))];
+        if (blk) navigator.clipboard.writeText(blk.code).then(() => showToast("已複製程式碼"));
+      });
+    });
+    return card;
+  }
+
+  function populateSidebarLinksAndTopics(links, topics) {
+    const linkSec = $("sidebar-links-sec");
+    const linkList = $("sidebar-links");
+    linkList.innerHTML = "";
+    if (links && links.length) {
+      links.forEach((lk) => {
+        const li = document.createElement("li");
+        const label = lk.label || lk.domain || lk.url;
+        li.innerHTML = `<a href="${escapeHtml(lk.url)}" target="_blank" rel="noopener noreferrer"><span class="sidebar-link-site">${escapeHtml(lk.site || lk.domain)}</span>${escapeHtml(label)} ↗</a>`;
+        linkList.appendChild(li);
+      });
+      linkSec.classList.remove("hidden");
+    } else {
+      linkSec.classList.add("hidden");
+    }
+
+    const topicSec = $("sidebar-topics-sec");
+    const topicBox = $("sidebar-topics");
+    topicBox.innerHTML = "";
+    if (topics && topics.length) {
+      topics.forEach((t) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "topic-chip";
+        btn.textContent = `#${t}`;
+        btn.addEventListener("click", () => {
+          closeReader();
+          state.selectedTopic = t;
+          applyFiltersAndRender();
+        });
+        topicBox.appendChild(btn);
+      });
+      topicSec.classList.remove("hidden");
+    } else {
+      topicSec.classList.add("hidden");
+    }
+  }
+
+  function openFullPageReader(idx) {
     if (idx < 0 || idx >= state.filtered.length) return;
+    state.readerMode = "single";
     state.currentConvIndex = idx;
     const conv = state.filtered[idx];
+
+    $("reader-nav-group").classList.remove("hidden");
+    $("reader-crumb").textContent = `${idx + 1} / ${state.filtered.length} · ${conv.date} ${conv.time}`;
 
     $("reader-badges").innerHTML = `
       <span class="tag tag-src-${escapeHtml(conv.source)}">${escapeHtml(conv.source_label)}</span>
       <span class="tag tag-cat">${escapeHtml(conv.category)}</span>
-      <span class="tag tag-proj">${escapeHtml(conv.project)}</span>
+      <span class="tag tag-time">${escapeHtml(conv.project)}</span>
     `;
     $("reader-title").textContent = conv.title;
 
     const metaParts = [
-      `更新時間：${conv.date} (${conv.weekday}) ${conv.time} UTC+8`,
+      `${conv.date} (${conv.weekday}) ${conv.time} UTC+8`,
       `時段：${conv.time_slot}`,
-      `共 ${conv.turn_count || 0} 輪對話`,
+      `共 ${conv.turn_count || 0} 輪問答`,
     ];
     if (conv.sub_conversations > 0) metaParts.push(`含 ${conv.sub_conversations} 個子任務`);
     let metaHtml = metaParts.map((m) => `<span>${escapeHtml(m)}</span>`).join("");
     if (conv.drive_url) {
-      const linkLabel = conv.drive_url.includes("gemini.google.com")
-        ? "開啟原始 Gemini 對話 ↗"
-        : "開啟原始 Google 文件 ↗";
-      metaHtml += `<a href="${escapeHtml(conv.drive_url)}" target="_blank" rel="noopener noreferrer">${linkLabel}</a>`;
+      const lbl = conv.drive_url.includes("gemini.google.com") ? "開啟原始 Gemini 對話 ↗" : "開啟原始 Google 文件 ↗";
+      metaHtml += `<a href="${escapeHtml(conv.drive_url)}" target="_blank" rel="noopener noreferrer">${lbl}</a>`;
     }
     $("reader-meta").innerHTML = metaHtml;
 
+    populateSidebarLinksAndTopics(conv.links || [], conv.topics || []);
+
     const bodyEl = $("reader-body");
+    const tocEl = $("sidebar-toc");
+    $("sidebar-toc-heading").textContent = "📑 對話回合跳轉";
     bodyEl.innerHTML = "";
+    tocEl.innerHTML = "";
 
     const msgs = conv.messages && conv.messages.length ? conv.messages : [
-      { role: "assistant", time: conv.time, text: conv.summary || "（此對話僅同步標題與摘要，尚未包含完整逐字紀錄）" },
+      { role: "assistant", time: conv.time, text: conv.summary || "（此對話僅含摘要）" },
     ];
 
     msgs.forEach((m, mIdx) => {
-      const card = document.createElement("div");
-      card.className = `turn-card ${m.role === "user" ? "turn-user" : "turn-assistant"}`;
-      const roleLabel = m.role === "user" ? "我的提問" : `${conv.source_label} 回覆`;
-      const { html, codeBlocks } = renderMarkdown(m.text);
+      const anchor = `turn-${mIdx}`;
+      bodyEl.appendChild(renderTurnCard(m, mIdx + 1, conv.source_label, conv.time, anchor));
 
-      card.innerHTML = `
-        <div class="turn-head">
-          <span class="turn-role">#${mIdx + 1} · ${escapeHtml(roleLabel)}</span>
-          <span class="turn-time">${escapeHtml(m.time || conv.time || "")}</span>
-        </div>
-        <div class="md-content">${html}</div>
-      `;
-
-      // Bind copy buttons on fenced code blocks
-      card.querySelectorAll(".code-copy-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const ci = Number(btn.getAttribute("data-copy-code"));
-          const blk = codeBlocks[ci];
-          if (blk) {
-            navigator.clipboard.writeText(blk.code).then(() => showToast("已複製程式碼區塊"));
-          }
-        });
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toc-btn";
+      const snippet = (m.text || "").replace(/\s+/g, " ").slice(0, 36);
+      btn.textContent = `${m.role === "user" ? "❓" : "✦"} #${mIdx + 1} ${snippet}`;
+      btn.addEventListener("click", () => {
+        const target = $(anchor);
+        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+        $("reader-sidebar").classList.remove("mobile-open");
       });
-
-      bodyEl.appendChild(card);
+      li.appendChild(btn);
+      tocEl.appendChild(li);
     });
 
     $("btn-prev-conv").disabled = idx <= 0;
     $("btn-next-conv").disabled = idx >= state.filtered.length - 1;
 
-    $("reader-backdrop").classList.remove("hidden");
-    $("reader-drawer").classList.remove("hidden");
-    bodyEl.scrollTop = 0;
+    $("reader-page").classList.remove("hidden");
+    $("reader-canvas").scrollTop = 0;
+    document.body.style.overflow = "hidden";
+  }
+
+  function openDailyFullPage(isoDate, dayConvs) {
+    if (!dayConvs || !dayConvs.length) return;
+    state.readerMode = "daily";
+    state.readerDayDate = isoDate;
+    // Chronological order within the day (earliest -> latest) for natural diary reading
+    const ordered = dayConvs.slice().sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || ""));
+    state.readerDayConvs = ordered;
+
+    $("reader-nav-group").classList.add("hidden");
+    $("reader-crumb").textContent = `當日全頁連續閱讀 · ${isoDate} · 共 ${ordered.length} 篇`;
+
+    const totalTurns = ordered.reduce((acc, c) => acc + (c.turn_count || 0), 0);
+    const weekday = ordered[0].weekday || "";
+    $("reader-badges").innerHTML = `<span class="tag tag-src-takeout">當日完整合輯</span><span class="tag tag-time">${escapeHtml(isoDate)} ${escapeHtml(weekday)}</span>`;
+    $("reader-title").textContent = `${formatDateZh(isoDate)}（${weekday}）全部 Gemini 對話紀錄`;
+    $("reader-meta").innerHTML = `<span>共 ${ordered.length} 篇對話</span><span>合計 ${totalTurns} 輪問答</span>`;
+
+    // Aggregate all links & topics of the day
+    const allLinksMap = new Map();
+    const allTopicsSet = new Set();
+    ordered.forEach((c) => {
+      (c.links || []).forEach((lk) => { if (!allLinksMap.has(lk.url)) allLinksMap.set(lk.url, lk); });
+      (c.topics || []).forEach((t) => allTopicsSet.add(t));
+    });
+    populateSidebarLinksAndTopics([...allLinksMap.values()].slice(0, 20), [...allTopicsSet].slice(0, 14));
+
+    const bodyEl = $("reader-body");
+    const tocEl = $("sidebar-toc");
+    $("sidebar-toc-heading").textContent = `📑 當日 ${ordered.length} 篇對話目錄`;
+    bodyEl.innerHTML = "";
+    tocEl.innerHTML = "";
+
+    ordered.forEach((conv, cIdx) => {
+      const convAnchor = `day-conv-${cIdx}`;
+      const divider = document.createElement("div");
+      divider.className = "daily-conv-divider";
+      divider.id = convAnchor;
+      divider.innerHTML = `
+        <h2>${cIdx + 1}. ${escapeHtml(conv.title)}</h2>
+        <div class="daily-conv-sub">${escapeHtml(conv.time)} · ${escapeHtml(conv.source_label)} · ${escapeHtml(conv.category)} · ${conv.turn_count || 0} 輪</div>
+      `;
+      bodyEl.appendChild(divider);
+
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toc-btn toc-day-conv";
+      btn.textContent = `${conv.time}｜${conv.title}`;
+      btn.addEventListener("click", () => {
+        const el = $(convAnchor);
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+        $("reader-sidebar").classList.remove("mobile-open");
+      });
+      li.appendChild(btn);
+      tocEl.appendChild(li);
+
+      const msgs = conv.messages && conv.messages.length ? conv.messages : [{ role: "assistant", time: conv.time, text: conv.summary || "" }];
+      msgs.forEach((m, mIdx) => {
+        bodyEl.appendChild(renderTurnCard(m, mIdx + 1, conv.source_label, conv.time, `day-${cIdx}-t-${mIdx}`));
+      });
+    });
+
+    $("reader-page").classList.remove("hidden");
+    $("reader-canvas").scrollTop = 0;
     document.body.style.overflow = "hidden";
   }
 
   function closeReader() {
-    $("reader-backdrop").classList.add("hidden");
-    $("reader-drawer").classList.add("hidden");
+    $("reader-page").classList.add("hidden");
+    $("reader-sidebar").classList.remove("mobile-open");
     document.body.style.overflow = "";
     state.currentConvIndex = -1;
   }
@@ -760,18 +1051,26 @@
       `# ${conv.title}`,
       "",
       `- **日期時間**：${conv.date} (${conv.weekday}) ${conv.time} (UTC+8)`,
-      `- **來源**：${conv.source_label}`,
-      `- **分類**：${conv.category} ｜ **專案**：${conv.project}`,
-      `- **對話輪數**：${conv.turn_count || 0}`,
+      `- **來源**：${conv.source_label} ｜ **分類**：${conv.category}`,
+      conv.topics && conv.topics.length ? `- **主題標籤**：${conv.topics.join("、")}` : "",
       "",
       "---",
       "",
-    ];
+    ].filter((x) => x !== "");
     for (const m of conv.messages || []) {
       const who = m.role === "user" ? "### 我的提問" : `### ${conv.source_label} 回覆`;
       lines.push(`${who}${m.time ? ` (${m.time})` : ""}`, "", m.text || "", "");
     }
     return lines.join("\n");
+  }
+
+  function getActiveReaderMarkdown() {
+    if (state.readerMode === "daily") {
+      return `# ${state.readerDayDate} 全部 Gemini 對話紀錄（共 ${state.readerDayConvs.length} 篇）\n\n` +
+        state.readerDayConvs.map(conversationToMarkdown).join("\n\n---\n\n");
+    }
+    const conv = state.filtered[state.currentConvIndex];
+    return conv ? conversationToMarkdown(conv) : "";
   }
 
   function downloadBlob(filename, content, mime = "text/markdown;charset=utf-8") {
@@ -787,7 +1086,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Event Wiring
+  // Event Binding
   // ---------------------------------------------------------------------------
 
   function bindEvents() {
@@ -801,11 +1100,20 @@
     $("unlock-form").addEventListener("submit", (e) => {
       e.preventDefault();
       const pw = $("unlock-password").value;
-      if (!pw) return;
-      unlockWithPassword(pw, $("chk-remember-session").checked);
+      if (pw) unlockWithPassword(pw, $("chk-remember-session").checked);
     });
 
     $("btn-lock").addEventListener("click", lockVault);
+
+    // Collapsible Word Cloud & Heatmap toggles
+    const togglePanel = (panelId, btnId) => {
+      const hidden = $(panelId).classList.toggle("hidden");
+      $(btnId).classList.toggle("active-toggle", !hidden);
+    };
+    $("btn-toggle-cloud").addEventListener("click", () => togglePanel("wordcloud-panel", "btn-toggle-cloud"));
+    $("btn-collapse-cloud").addEventListener("click", () => togglePanel("wordcloud-panel", "btn-toggle-cloud"));
+    $("btn-toggle-heatmap").addEventListener("click", () => togglePanel("heatmap-panel", "btn-toggle-heatmap"));
+    $("btn-collapse-heatmap").addEventListener("click", () => togglePanel("heatmap-panel", "btn-toggle-heatmap"));
 
     // Search
     $("search-input").addEventListener("input", (e) => {
@@ -834,6 +1142,44 @@
       });
     });
 
+    // Period granularity tabs (全部 / 每週 / 每月 / 每季 / 每半年 / 每年)
+    document.querySelectorAll("#period-tabs .ptab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        document.querySelectorAll("#period-tabs .ptab").forEach((t) => t.classList.remove("active"));
+        tab.classList.add("active");
+        state.periodGranularity = tab.dataset.granularity;
+        state.selectedDate = null;
+        rebuildPeriodSelector();
+        applyFiltersAndRender();
+      });
+    });
+
+    $("period-select").addEventListener("change", (e) => {
+      state.periodValue = e.target.value;
+      syncPeriodNavButtons();
+      applyFiltersAndRender();
+    });
+
+    $("btn-period-prev").addEventListener("click", () => {
+      const idx = state.availablePeriods.indexOf(state.periodValue);
+      if (idx >= 0 && idx < state.availablePeriods.length - 1) {
+        state.periodValue = state.availablePeriods[idx + 1];
+        $("period-select").value = state.periodValue;
+        syncPeriodNavButtons();
+        applyFiltersAndRender();
+      }
+    });
+
+    $("btn-period-next").addEventListener("click", () => {
+      const idx = state.availablePeriods.indexOf(state.periodValue);
+      if (idx > 0) {
+        state.periodValue = state.availablePeriods[idx - 1];
+        $("period-select").value = state.periodValue;
+        syncPeriodNavButtons();
+        applyFiltersAndRender();
+      }
+    });
+
     // Source pills
     document.querySelectorAll("#source-pills .pill").forEach((pill) => {
       pill.addEventListener("click", () => {
@@ -845,62 +1191,87 @@
     });
 
     $("filter-category").addEventListener("change", (e) => { state.category = e.target.value; applyFiltersAndRender(); });
-    $("filter-month").addEventListener("change", (e) => { state.month = e.target.value; applyFiltersAndRender(); });
     $("filter-slot").addEventListener("change", (e) => { state.slot = e.target.value; applyFiltersAndRender(); });
     $("sort-order").addEventListener("change", (e) => { state.sort = e.target.value; applyFiltersAndRender(); });
+    $("chk-only-links").addEventListener("change", (e) => { state.onlyLinks = e.target.checked; applyFiltersAndRender(); });
 
-    $("btn-clear-date").addEventListener("click", () => {
-      state.selectedDate = null;
-      renderHeatmap();
-      applyFiltersAndRender();
-    });
+    $("active-topic-chip").addEventListener("click", () => { state.selectedTopic = null; applyFiltersAndRender(); });
+    $("active-date-chip").addEventListener("click", () => { state.selectedDate = null; renderHeatmap(); applyFiltersAndRender(); });
 
     $("btn-reset-filters").addEventListener("click", () => {
       state.source = "all";
       state.category = "all";
-      state.month = "all";
       state.slot = "all";
+      state.onlyLinks = false;
+      state.periodGranularity = "all";
+      state.periodValue = "all";
+      state.selectedTopic = null;
       state.selectedDate = null;
       state.query = "";
       $("search-input").value = "";
       $("btn-clear-search").classList.add("hidden");
       $("filter-category").value = "all";
-      $("filter-month").value = "all";
       $("filter-slot").value = "all";
-      document.querySelectorAll("#source-pills .pill").forEach((p) =>
-        p.classList.toggle("active", p.dataset.source === "all")
-      );
+      $("chk-only-links").checked = false;
+      document.querySelectorAll("#source-pills .pill").forEach((p) => p.classList.toggle("active", p.dataset.source === "all"));
+      document.querySelectorAll("#period-tabs .ptab").forEach((t) => t.classList.toggle("active", t.dataset.granularity === "all"));
+      rebuildPeriodSelector();
       renderHeatmap();
       applyFiltersAndRender();
     });
 
-    // Reader controls
+    // Full-page reader controls
     $("btn-close-reader").addEventListener("click", closeReader);
-    $("reader-backdrop").addEventListener("click", closeReader);
-    $("btn-prev-conv").addEventListener("click", () => openReader(state.currentConvIndex - 1));
-    $("btn-next-conv").addEventListener("click", () => openReader(state.currentConvIndex + 1));
+    $("btn-prev-conv").addEventListener("click", () => openFullPageReader(state.currentConvIndex - 1));
+    $("btn-next-conv").addEventListener("click", () => openFullPageReader(state.currentConvIndex + 1));
+
+    $("btn-toggle-sidebar").addEventListener("click", () => {
+      if (window.innerWidth <= 960) {
+        $("reader-sidebar").classList.toggle("mobile-open");
+      } else {
+        $("reader-sidebar").classList.toggle("hidden");
+      }
+    });
+
+    const applyFontSize = () => {
+      document.documentElement.style.setProperty("--reader-font-size", `${state.readerFontSize}px`);
+    };
+    $("btn-font-dec").addEventListener("click", () => {
+      state.readerFontSize = Math.max(13, state.readerFontSize - 1);
+      applyFontSize();
+    });
+    $("btn-font-inc").addEventListener("click", () => {
+      state.readerFontSize = Math.min(22, state.readerFontSize + 1);
+      applyFontSize();
+    });
+    $("btn-width-toggle").addEventListener("click", () => {
+      state.readerWide = !state.readerWide;
+      $("reader-article").classList.toggle("wide-mode", state.readerWide);
+      $("btn-width-toggle").textContent = state.readerWide ? "適中" : "全寬";
+    });
 
     $("btn-copy-conv").addEventListener("click", () => {
-      const conv = state.filtered[state.currentConvIndex];
-      if (!conv) return;
-      navigator.clipboard.writeText(conversationToMarkdown(conv)).then(() => showToast("已複製完整對話 Markdown"));
+      const md = getActiveReaderMarkdown();
+      if (md) navigator.clipboard.writeText(md).then(() => showToast("已複製完整 Markdown"));
     });
 
     $("btn-dl-conv").addEventListener("click", () => {
-      const conv = state.filtered[state.currentConvIndex];
-      if (!conv) return;
-      const safeTitle = (conv.title || "conversation").replace(/[\\/:*?"<>|]/g, "_").slice(0, 48);
-      downloadBlob(`${conv.date}_${safeTitle}.md`, conversationToMarkdown(conv));
-      showToast("已下載對話 Markdown 檔");
+      const md = getActiveReaderMarkdown();
+      if (!md) return;
+      const fname = state.readerMode === "daily"
+        ? `gemini-daily-${state.readerDayDate}.md`
+        : `${state.filtered[state.currentConvIndex].date}_${(state.filtered[state.currentConvIndex].title || "chat").replace(/[\\/:*?"<>|]/g, "_").slice(0, 44)}.md`;
+      downloadBlob(fname, md);
+      showToast("已下載 Markdown 檔");
     });
 
     $("btn-export-md").addEventListener("click", () => {
       if (!state.filtered.length) return;
-      const header = `# Gemini 對話紀錄彙整（共 ${state.filtered.length} 筆）\n\n匯出時間：${new Date().toLocaleString("zh-TW")}\n\n---\n\n`;
+      const periodLabel = formatPeriodLabel(state.periodGranularity, state.periodValue);
+      const header = `# Gemini 對話紀錄彙整（${periodLabel} · 共 ${state.filtered.length} 筆）\n\n匯出時間：${new Date().toLocaleString("zh-TW")}\n\n---\n\n`;
       const body = state.filtered.map(conversationToMarkdown).join("\n\n---\n\n");
-      const today = new Date().toISOString().slice(0, 10);
-      downloadBlob(`gemini-conversations-${today}.md`, header + body);
-      showToast(`已匯出 ${state.filtered.length} 筆對話為 Markdown`);
+      downloadBlob(`gemini-archive-${new Date().toISOString().slice(0, 10)}.md`, header + body);
+      showToast(`已匯出 ${state.filtered.length} 筆對話`);
     });
 
     // Change password modal
@@ -913,14 +1284,13 @@
     });
     $("btn-close-pw-modal").addEventListener("click", closePwModal);
     $("btn-cancel-pw-modal").addEventListener("click", closePwModal);
-
     $("reencrypt-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const p1 = $("new-pw-1").value;
       const p2 = $("new-pw-2").value;
       const msg = $("reencrypt-msg");
       if (p1 !== p2) {
-        msg.textContent = "兩次輸入的新密碼不一致，請重新確認。";
+        msg.textContent = "兩次輸入的新密碼不一致。";
         msg.classList.remove("hidden");
         return;
       }
@@ -929,25 +1299,23 @@
         const newEnv = await encryptArchiveObject(state.archive, p1);
         downloadBlob("archive.enc.json", JSON.stringify(newEnv, null, 2), "application/json;charset=utf-8");
         closePwModal();
-        showToast("已下載新版加密檔 archive.enc.json，請同步更新 ARCHIVE_PASSWORD");
+        showToast("已下載新版加密檔 archive.enc.json");
       } catch (err) {
         msg.textContent = `加密失敗：${err.message}`;
         msg.classList.remove("hidden");
       }
     });
 
-    // Keyboard shortcuts
+    // Keyboard navigation in Full-Page Reader
     document.addEventListener("keydown", (e) => {
-      if ($("reader-drawer").classList.contains("hidden")) return;
+      if ($("reader-page").classList.contains("hidden")) return;
       if (e.key === "Escape") closeReader();
-      if (e.key === "ArrowLeft" && state.currentConvIndex > 0) openReader(state.currentConvIndex - 1);
-      if (e.key === "ArrowRight" && state.currentConvIndex < state.filtered.length - 1) openReader(state.currentConvIndex + 1);
+      if (state.readerMode === "single") {
+        if (e.key === "ArrowLeft" && state.currentConvIndex > 0) openFullPageReader(state.currentConvIndex - 1);
+        if (e.key === "ArrowRight" && state.currentConvIndex < state.filtered.length - 1) openFullPageReader(state.currentConvIndex + 1);
+      }
     });
   }
-
-  // ---------------------------------------------------------------------------
-  // Bootstrap
-  // ---------------------------------------------------------------------------
 
   async function init() {
     initTheme();
@@ -955,9 +1323,7 @@
     try {
       await loadPublicData();
       const cachedPw = sessionStorage.getItem(SESSION_PW_KEY);
-      if (cachedPw) {
-        await unlockWithPassword(cachedPw, true);
-      }
+      if (cachedPw) await unlockWithPassword(cachedPw, true);
     } catch (err) {
       $("vault-error").textContent = err.message;
       $("vault-error").classList.remove("hidden");
