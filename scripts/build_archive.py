@@ -126,9 +126,9 @@ def parse_timestamp(val: Any) -> dt.datetime | None:
     except ValueError:
         pass
 
-    # Traditional Chinese Takeout format: 2026年12月27日 下午9:45:12 [CST] / 上午12:05:00
+    # Traditional Chinese Takeout format: 2026年12月27日 下午9:45:12 [CST] / 清晨7:20:29 / 中午12:15:00
     m_zh = re.search(
-        r"(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*(上午|下午|凌晨|中午|晚上)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?",
+        r"(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*(清晨|上午|中午|下午|晚上|凌晨)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?)?",
         s,
     )
     if m_zh:
@@ -139,7 +139,9 @@ def parse_timestamp(val: Any) -> dt.datetime | None:
         ss = int(m_zh.group(7) or 0)
         if ampm in ("下午", "晚上") and hh < 12:
             hh += 12
-        elif ampm in ("上午", "凌晨") and hh == 12:
+        elif ampm == "中午" and 1 <= hh <= 5:
+            hh += 12
+        elif ampm in ("上午", "凌晨", "清晨") and hh == 12:
             hh = 0
         try:
             return dt.datetime(y, mo, d, hh, mm, ss, tzinfo=TZ_TAIPEI)
@@ -501,65 +503,139 @@ def load_antigravity_sqlite(
 # Gemini Web / Voice Exports & Google Takeout Parsers
 # ---------------------------------------------------------------------------
 
-def _group_takeout_entries(entries: list[tuple[dt.datetime, str, str]], session_gap_minutes: int = 45) -> list[dict[str, Any]]:
-    """Group chronologically close Takeout Q&A entries (<= session_gap_minutes on same day) into clean conversations."""
+def _html_to_markdown(frag: str) -> str:
+    """Convert Gemini Takeout HTML reply fragments into clean, readable Markdown."""
+    if not frag:
+        return ""
+    s = frag
+    # Preserve fenced code blocks first
+    code_stash: list[str] = []
+
+    def _stash_code(m: re.Match[str]) -> str:
+        inner = html_lib.unescape(re.sub(r"<[^>]+>", "", m.group(1)))
+        idx = len(code_stash)
+        code_stash.append(f"\n```\n{inner.strip()}\n```\n")
+        return f"\u0000CODE_{idx}\u0000"
+
+    s = re.sub(r"<pre[^>]*>\s*<code[^>]*>([\s\S]*?)</code>\s*</pre>", _stash_code, s, flags=re.I)
+    s = re.sub(r"<pre[^>]*>([\s\S]*?)</pre>", _stash_code, s, flags=re.I)
+    s = re.sub(r"<code[^>]*>([\s\S]*?)</code>", lambda m: f"`{html_lib.unescape(re.sub(r'<[^>]+>', '', m.group(1)))}`", s, flags=re.I)
+
+    # Headings, bold, italic, links, lists, paragraphs
+    for lvl in (1, 2, 3, 4):
+        s = re.sub(rf"<h{lvl}[^>]*>([\s\S]*?)</h{lvl}>", rf"\n\n{'#' * lvl} \1\n", s, flags=re.I)
+    s = re.sub(r"<strong[^>]*>([\s\S]*?)</strong>|<b[^>]*>([\s\S]*?)</b>", lambda m: f"**{m.group(1) or m.group(2) or ''}**", s, flags=re.I)
+    s = re.sub(r"<em[^>]*>([\s\S]*?)</em>", r"*\1*", s, flags=re.I)
+    s = re.sub(r'<a[^>]+href="(https?://[^"]+)"[^>]*>([\s\S]*?)</a>', r"[\2](\1)", s, flags=re.I)
+    s = re.sub(r"<hr\s*/?>", "\n\n---\n\n", s, flags=re.I)
+    s = re.sub(r"<li[^>]*>", "\n- ", s, flags=re.I)
+    s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
+    s = re.sub(r"</p>|</div>|</ul>|</ol>|</tr>", "\n\n", s, flags=re.I)
+    s = re.sub(r"<td[^>]*>|<th[^>]*>", " | ", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = html_lib.unescape(s)
+    for idx, blk in enumerate(code_stash):
+        s = s.replace(f"\u0000CODE_{idx}\u0000", blk)
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    s = re.sub(r"\n{3,}", "\n\n", s)
+    return s.strip()
+
+
+def _group_takeout_entries(
+    entries: list[dict[str, Any]],
+    session_gap_minutes: int = 45,
+) -> list[dict[str, Any]]:
+    """Group Takeout Q&A entries by canonical Gemini app ID when available, else 45-min same-day session."""
     if not entries:
         return []
-    entries.sort(key=lambda x: x[0])
+    entries.sort(key=lambda x: x["ts"])
 
-    sessions: list[list[tuple[dt.datetime, str, str]]] = []
+    by_app_id: dict[str, list[dict[str, Any]]] = {}
+    ungrouped: list[dict[str, Any]] = []
     for item in entries:
-        ts_dt = item[0]
-        if not sessions:
-            sessions.append([item])
-            continue
-        prev_ts = sessions[-1][-1][0]
-        same_day = prev_ts.strftime("%Y-%m-%d") == ts_dt.strftime("%Y-%m-%d")
-        gap_min = (ts_dt - prev_ts).total_seconds() / 60.0
-        if same_day and gap_min <= session_gap_minutes and len(sessions[-1]) < 40:
-            sessions[-1].append(item)
+        aid = item.get("app_id") or ""
+        if aid:
+            by_app_id.setdefault(aid, []).append(item)
         else:
-            sessions.append([item])
+            ungrouped.append(item)
+
+    sessions: list[tuple[str, list[dict[str, Any]]]] = []
+    for aid, grp in by_app_id.items():
+        grp.sort(key=lambda x: x["ts"])
+        sessions.append((aid, grp))
+
+    cur_sess: list[dict[str, Any]] = []
+    for item in ungrouped:
+        if not cur_sess:
+            cur_sess = [item]
+            continue
+        prev_ts = cur_sess[-1]["ts"]
+        same_day = prev_ts.strftime("%Y-%m-%d") == item["ts"].strftime("%Y-%m-%d")
+        gap_min = (item["ts"] - prev_ts).total_seconds() / 60.0
+        if same_day and gap_min <= session_gap_minutes and len(cur_sess) < 40:
+            cur_sess.append(item)
+        else:
+            sessions.append(("", cur_sess))
+            cur_sess = [item]
+    if cur_sess:
+        sessions.append(("", cur_sess))
 
     records: list[dict[str, Any]] = []
-    for sess in sessions:
-        first_dt = sess[0][0]
-        last_dt = sess[-1][0]
+    for aid, sess in sessions:
+        first_dt = sess[0]["ts"]
+        last_dt = sess[-1]["ts"]
         messages: list[dict[str, Any]] = []
         first_prompt = ""
-        for ts_dt, prompt, reply in sess:
+        live_count = 0
+        # Keep up to 60 turns per conversation to keep encrypted payload crisp & fast
+        for item in sess[-60:]:
+            ts_dt = item["ts"]
             t_str = ts_dt.strftime("%H:%M")
             iso_str = ts_dt.isoformat()
+            if item.get("is_live"):
+                live_count += 1
+            prompt = item.get("prompt") or ""
+            reply = item.get("reply") or ""
             if prompt:
                 if not first_prompt:
                     first_prompt = prompt
-                messages.append({"role": "user", "time": t_str, "at": iso_str, "text": clean_text(prompt, 6_000)})
+                messages.append({"role": "user", "time": t_str, "at": iso_str, "text": clean_text(prompt, 4_000)})
             if reply:
-                messages.append({"role": "assistant", "time": t_str, "at": iso_str, "text": clean_text(reply, 16_000)})
+                messages.append({"role": "assistant", "time": t_str, "at": iso_str, "text": clean_text(reply, 10_000)})
 
         if not messages:
             continue
 
         raw_title = first_prompt or messages[0]["text"].splitlines()[0]
+        raw_title = re.sub(r"^(?:由\s*您\s*傳送\s*[:：]\s*|<Automated[^>]*>\s*)", "", raw_title).strip()
         title = re.sub(r"\s+", " ", raw_title).strip()[:76]
-        if len(raw_title.strip()) > 76:
+        if len(raw_title) > 76:
             title += "…"
+        if not title:
+            title = f"Gemini 對話 ({first_dt.strftime('%Y-%m-%d %H:%M')})"
 
-        h = hashlib.sha256(f"{first_dt.strftime('%Y-%m-%dT%H:%M')}:{title}".encode("utf-8")).hexdigest()[:14]
+        is_voice = live_count > 0 and live_count >= len(sess) / 2
+        source = "gemini_voice" if is_voice else "takeout"
+        source_label = "Gemini 語音對話" if is_voice else "Gemini Takeout"
+        rec_id = f"takeout:app:{aid}" if aid else f"takeout:{hashlib.sha256(f'{first_dt.isoformat()}:{title}'.encode('utf-8')).hexdigest()[:14]}"
+        chat_url = f"https://gemini.google.com/app/{aid}" if aid else ""
         summary = make_summary(title, messages[0]["text"], messages)
+
         records.append(
             build_record(
-                rec_id=f"takeout:{h}",
-                source="takeout",
-                source_label="Gemini Takeout",
+                rec_id=rec_id,
+                source=source,
+                source_label=source_label,
                 title=title,
-                project="Gemini Takeout 歸檔",
+                project="Gemini 語音與排程" if is_voice else "Gemini Takeout 歸檔",
                 category=classify_category(title, "Gemini", summary),
                 created_dt=first_dt,
                 updated_dt=last_dt,
                 step_count=len(messages),
                 messages=messages,
                 summary=summary,
+                drive_url=chat_url,
+                external_id=aid,
             )
         )
     return records
@@ -568,47 +644,61 @@ def _group_takeout_entries(entries: list[tuple[dt.datetime, str, str]], session_
 def parse_takeout_html_text(raw: str, fallback_dt: dt.datetime | None = None) -> list[dict[str, Any]]:
     """Parse Google Takeout My Activity/Gemini Apps/MyActivity.html or 我的活動.html."""
     blocks = re.split(r'<div class="outer-cell[^"]*">', raw)
-    entries: list[tuple[dt.datetime, str, str]] = []
-    skip_exact = {
-        "Gemini Apps", "Gemini 應用程式", "Products:", "產品：", "產品:",
-        "Why is this here?", "為何會顯示這項資訊？", "Details:", "詳細資料：",
-        "This activity was saved to your Google Account because the following settings were on: Gemini Apps Activity.",
-    }
-    prompt_prefix_re = re.compile(r"^(?:Prompted|已提示|已提問|已送出提示|對 Gemini 說)\s*[:：]?\s*")
+    entries: list[dict[str, Any]] = []
+    # Match real Takeout timestamp separator inside content-cell
+    ts_split_re = re.compile(
+        r"<br\s*/?>\s*((?:\d{4}年\d{1,2}月\d{1,2}日\s*(?:清晨|上午|中午|下午|晚上|凌晨)?\s*\d{1,2}:\d{2}(?::\d{2})?\s*[A-Z0-9+-]*)|(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},\s+\d{4},?\s+\d{1,2}:\d{2}(?::\d{2})?\s*(?:AM|PM)?\s*[A-Z0-9+-]*))\s*<br\s*/?>",
+        flags=re.I,
+    )
+    skip_prefix_re = re.compile(r"^(?:Cleared previous feedback|Gave feedback|Deleted )", flags=re.I)
+    action_prefix_re = re.compile(r"^(Live Prompt|Prompted|Created|Used|Added|Branched|已提示|已提問|已送出提示|對 Gemini 說)[\s\xa0:：]+", flags=re.I)
+    app_url_re = re.compile(r"https://gemini\.google\.com/app/([a-zA-Z0-9_-]+)")
 
     for blk in blocks[1:]:
-        text_only = re.sub(r"<br\s*/?>", "\n", blk, flags=re.I)
-        text_only = re.sub(r"</p>|</div>|</li>|</h\d>", "\n", text_only, flags=re.I)
-        text_only = html_lib.unescape(re.sub(r"<[^>]+>", "", text_only))
-        lines = [ln.strip() for ln in text_only.splitlines() if ln.strip()]
-        if not lines:
+        app_m = app_url_re.search(blk)
+        app_id = app_m.group(1) if app_m else ""
+
+        # Extract primary 6-col body cell (excludes boilerplate caption cell)
+        body_m = re.search(
+            r'<div class="content-cell[^"]*mdl-typography--body-1">([\s\S]*?)</div>\s*<div class="content-cell',
+            blk,
+        )
+        body_html = body_m.group(1) if body_m else blk
+
+        plain_head = html_lib.unescape(re.sub(r"<[^>]+>", "", body_html[:120])).strip()
+        if skip_prefix_re.match(plain_head):
             continue
 
-        ts_dt: dt.datetime | None = None
-        for ln in lines:
-            cand = parse_timestamp(ln)
-            if cand:
-                ts_dt = cand
-                break
-        if ts_dt is None:
+        tm = ts_split_re.search(body_html)
+        if tm:
+            prompt_html = body_html[: tm.start()]
+            ts_str = tm.group(1)
+            reply_html = body_html[tm.end() :]
+            ts_dt = parse_timestamp(ts_str) or fallback_dt or now_taipei()
+        else:
+            # Fallback for simplified HTML formats
+            text_only = html_lib.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", body_html, flags=re.I)))
+            lines = [ln.strip() for ln in text_only.splitlines() if ln.strip()]
+            if not lines:
+                continue
             ts_dt = fallback_dt or now_taipei()
+            prompt_html = lines[0]
+            reply_html = "\n".join(lines[1:])
+            for ln in lines:
+                cand = parse_timestamp(ln)
+                if cand:
+                    ts_dt = cand
+                    break
 
-        prompt = ""
-        reply_lines: list[str] = []
-        for ln in lines:
-            if ln in skip_exact or ln.startswith("這項活動已儲存至您的 Google 帳戶"):
-                continue
-            if not prompt and prompt_prefix_re.match(ln):
-                prompt = prompt_prefix_re.sub("", ln).strip()
-            elif parse_timestamp(ln) and len(ln) <= 48:
-                continue
-            else:
-                reply_lines.append(ln)
+        prompt_raw = html_lib.unescape(re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>", "\n", prompt_html, flags=re.I))).strip()
+        is_live = prompt_raw.lower().startswith("live prompt")
+        prompt = action_prefix_re.sub("", prompt_raw).strip()
+        prompt = re.sub(r"^由\s*您\s*傳送\s*[:：]\s*", "", prompt).strip()
+        reply = _html_to_markdown(reply_html)
 
-        reply = clean_text("\n".join(reply_lines), max_chars=16_000)
         if not prompt and not reply:
             continue
-        entries.append((ts_dt, prompt, reply))
+        entries.append({"ts": ts_dt, "prompt": prompt, "reply": reply, "app_id": app_id, "is_live": is_live})
 
     return _group_takeout_entries(entries)
 
@@ -627,25 +717,25 @@ def parse_takeout_json_text(raw: str, fallback_dt: dt.datetime | None = None) ->
         return []
     if not isinstance(items, list):
         return []
-    entries: list[tuple[dt.datetime, str, str]] = []
-    prompt_prefix_re = re.compile(r"^(?:Prompted|已提示|已提問|已送出提示)\s*[:：]?\s*")
+    entries: list[dict[str, Any]] = []
+    prompt_prefix_re = re.compile(r"^(?:Live Prompt|Prompted|已提示|已提問|已送出提示)[\s\xa0:：]+", flags=re.I)
     for item in items:
         if not isinstance(item, dict):
             continue
         ts_dt = parse_timestamp(item.get("time")) or fallback_dt or now_taipei()
         raw_title = str(item.get("title") or "").strip()
+        if re.match(r"^(?:Cleared previous feedback|Gave feedback)", raw_title, flags=re.I):
+            continue
+        is_live = raw_title.lower().startswith("live prompt")
         prompt = prompt_prefix_re.sub("", raw_title).strip()
         safe_html = ""
         for blk in item.get("safeHtmlItem", []) or []:
             if isinstance(blk, dict) and blk.get("html"):
-                clean_h = re.sub(r"<br\s*/?>", "\n", blk["html"], flags=re.I)
-                clean_h = re.sub(r"</p>|</div>|</li>|</h\d>", "\n", clean_h, flags=re.I)
-                clean_h = html_lib.unescape(re.sub(r"<[^>]+>", "", clean_h))
-                safe_html += "\n" + clean_h
-        reply = clean_text(safe_html, max_chars=16_000)
+                safe_html += "\n" + _html_to_markdown(blk["html"])
+        reply = clean_text(safe_html, max_chars=12_000)
         if not prompt and not reply:
             continue
-        entries.append((ts_dt, prompt, reply))
+        entries.append({"ts": ts_dt, "prompt": prompt, "reply": reply, "app_id": "", "is_live": is_live})
     return _group_takeout_entries(entries)
 
 
@@ -656,25 +746,94 @@ def parse_takeout_json(path: Path) -> list[dict[str, Any]]:
 
 
 def _is_gemini_takeout_member(member_name: str) -> str | None:
-    """Return 'html' or 'json' if an archive member path is a Gemini Takeout activity file."""
+    """Strictly match ONLY Gemini Takeout activity files (MyActivity/我的活動 .html/.json), ignoring attached user HTML files."""
     norm = member_name.replace("\\", "/").lower()
     if norm.endswith("/"):
         return None
-    has_gemini_hint = any(k in norm for k in ("gemini", "bard", "myactivity", "我的活動"))
-    if not has_gemini_hint:
+    base = norm.rsplit("/", 1)[-1]
+    if base not in ("myactivity.html", "myactivity.json", "我的活動.html", "我的活動.json"):
         return None
-    # If inside My Activity / 我的活動, require Gemini/Bard subfolder so we don't ingest YouTube/Maps activity
     if ("my activity/" in norm or "我的活動/" in norm) and not any(k in norm for k in ("gemini", "bard")):
         return None
-    if norm.endswith(".html") or norm.endswith(".htm"):
-        return "html"
-    if norm.endswith(".json"):
-        return "json"
-    return None
+    return "html" if base.endswith(".html") else "json"
+
+
+def _parse_gemini_backup_zip(zf: zipfile.ZipFile, archive_name: str, fallback_dt: dt.datetime) -> list[dict[str, Any]]:
+    """Parse structured Gemini backup ZIPs (01_manifest_備份狀態索引.json + conversations/*.md)."""
+    names = zf.namelist()
+    manifest_member = next((n for n in names if n.endswith("01_manifest_備份狀態索引.json")), None)
+    conv_members = [n for n in names if n.startswith("conversations/") and n.endswith(".md")]
+    if not conv_members:
+        return []
+
+    manifest_meta: dict[str, dict[str, Any]] = {}
+    backup_dt = fallback_dt
+    if manifest_member:
+        try:
+            mdata = json.loads(zf.read(manifest_member).decode("utf-8", errors="ignore"))
+            backup_dt = parse_timestamp(mdata.get("backup_timestamp") or mdata.get("backup_date")) or fallback_dt
+            for c in mdata.get("conversations", []) or []:
+                if isinstance(c, dict) and c.get("id"):
+                    manifest_meta[str(c["id"])] = c
+        except Exception:
+            pass
+
+    records: list[dict[str, Any]] = []
+    for member in sorted(conv_members):
+        raw = zf.read(member).decode("utf-8", errors="ignore").strip()
+        if not raw:
+            continue
+        base = Path(member).stem
+        cid_m = re.search(r"(c_[a-f0-9]+)", base)
+        cid = cid_m.group(1) if cid_m else hashlib.sha256(base.encode("utf-8")).hexdigest()[:12]
+        meta = manifest_meta.get(cid, {})
+
+        # Title from manifest or first H1 heading
+        h1_m = re.search(r"(?m)^#\s+(.+)$", raw)
+        title = str(meta.get("title") or (h1_m.group(1).strip() if h1_m else base))
+        created_dt = parse_timestamp(meta.get("created_at")) or backup_dt
+        # Extract explicit date in markdown (e.g., **日期**：2026-12-29)
+        date_m = re.search(r"\*\*日期\*\*\s*[:：]\s*(\d{4}-\d{2}-\d{2})", raw)
+        updated_dt = parse_timestamp(date_m.group(1)) if date_m else backup_dt
+        if updated_dt < created_dt:
+            updated_dt = created_dt
+
+        # Split by "## Turn N" sections into clean readable turns
+        turn_splits = list(re.finditer(r"(?m)^##\s+(Turn\s+\d+.*)$", raw))
+        messages: list[dict[str, Any]] = []
+        if turn_splits:
+            for idx, m in enumerate(turn_splits):
+                start = m.start()
+                end = turn_splits[idx + 1].start() if idx + 1 < len(turn_splits) else len(raw)
+                sec = clean_text(raw[start:end], 14_000)
+                if sec:
+                    messages.append({"role": "assistant", "time": updated_dt.strftime("%H:%M"), "at": updated_dt.isoformat(), "text": sec})
+        else:
+            messages.append({"role": "assistant", "time": updated_dt.strftime("%H:%M"), "at": updated_dt.isoformat(), "text": clean_text(raw, 18_000)})
+
+        summary = make_summary(title, raw, messages)
+        records.append(
+            build_record(
+                rec_id=f"gem_backup:{cid}",
+                source="gemini_web",
+                source_label="Gemini 網頁備份",
+                title=title,
+                project="Gemini 自動備份庫",
+                category=classify_category(title, "Gemini", summary),
+                created_dt=created_dt,
+                updated_dt=updated_dt,
+                step_count=len(messages),
+                messages=messages,
+                summary=summary,
+                external_id=cid,
+            )
+        )
+    print(f"[backup-zip] Parsed {len(records)} structured Gemini backup conversations from {archive_name}")
+    return records
 
 
 def parse_takeout_archive(archive_path: Path) -> list[dict[str, Any]]:
-    """Directly extract & parse Gemini Apps activity from a Google Takeout .zip or .tgz/.tar.gz archive."""
+    """Directly extract & parse Gemini activity from Google Takeout .zip/.tgz OR structured Gemini backup .zip."""
     records: list[dict[str, Any]] = []
     fallback_dt = dt.datetime.fromtimestamp(archive_path.stat().st_mtime, tz=TZ_TAIPEI)
     low = archive_path.name.lower()
@@ -682,6 +841,9 @@ def parse_takeout_archive(archive_path: Path) -> list[dict[str, Any]]:
     if low.endswith(".zip"):
         try:
             with zipfile.ZipFile(archive_path, "r") as zf:
+                # 1. Check structured Gemini backup ZIP (conversations/*.md)
+                records.extend(_parse_gemini_backup_zip(zf, archive_path.name, fallback_dt))
+                # 2. Check official Google Takeout MyActivity.html / 我的活動.html / .json
                 for info in zf.infolist():
                     kind = _is_gemini_takeout_member(info.filename)
                     if not kind:
@@ -909,7 +1071,7 @@ def build_record(
 
 
 def merge_records(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Idempotently merge conversation records by ID, never losing richer transcript content."""
+    """Idempotently merge conversation records by ID, never losing richer transcript content or diff turns."""
     by_id: dict[str, dict[str, Any]] = {r["id"]: r for r in existing if r.get("id")}
     for rec in incoming:
         rid = rec["id"]
@@ -917,11 +1079,25 @@ def merge_records(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]
             by_id[rid] = rec
             continue
         old = by_id[rid]
-        # Keep newer metadata, but never discard rich messages if incoming only has summary
         merged = dict(rec) if rec.get("updated_at", "") >= old.get("updated_at", "") else dict(old)
-        if len(old.get("messages", [])) > len(merged.get("messages", [])):
+
+        if rid.startswith("gem_backup:"):
+            # Union unique turns from full + diff backup ZIPs in chronological order
+            combined_msgs: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for m in (old.get("messages", []) or []) + (rec.get("messages", []) or []):
+                sig = hashlib.sha256((m.get("text") or "").strip()[:300].encode("utf-8")).hexdigest()[:16]
+                if sig not in seen:
+                    seen.add(sig)
+                    combined_msgs.append(m)
+            merged["messages"] = combined_msgs
+            merged["turn_count"] = len(combined_msgs)
+        elif len(old.get("messages", [])) > len(merged.get("messages", [])):
             merged["messages"] = old["messages"]
             merged["turn_count"] = len(old["messages"])
+
+        if not merged.get("drive_url") and old.get("drive_url"):
+            merged["drive_url"] = old["drive_url"]
         by_id[rid] = merged
 
     result = list(by_id.values())

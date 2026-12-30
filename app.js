@@ -548,7 +548,7 @@
 
     $("btn-reset-filters").classList.toggle("hidden", !hasActiveFilter);
     $("result-summary").textContent = `顯示 ${list.length} / ${state.conversations.length} 筆對話紀錄`;
-
+    state.renderLimit = 80;
     renderArchiveList(list);
   }
 
@@ -570,9 +570,12 @@
       return;
     }
 
+    const limit = state.renderLimit || 80;
+    const visible = list.slice(0, limit);
+
     // Group according to active view mode
     const groups = new Map();
-    for (const c of list) {
+    for (const c of visible) {
       let key, title, badge;
       if (state.view === "monthly") {
         key = c.month || "未分類月份";
@@ -650,6 +653,23 @@
       frag.appendChild(sec);
     });
 
+    if (list.length > visible.length) {
+      const moreWrap = document.createElement("div");
+      moreWrap.style.textAlign = "center";
+      moreWrap.style.padding = "20px 0 8px";
+      const remain = list.length - visible.length;
+      const btnMore = document.createElement("button");
+      btnMore.type = "button";
+      btnMore.className = "btn btn-outline";
+      btnMore.textContent = `載入更多對話紀錄（尚餘 ${remain} 筆）`;
+      btnMore.addEventListener("click", () => {
+        state.renderLimit = (state.renderLimit || 80) + 100;
+        renderArchiveList(list);
+      });
+      moreWrap.appendChild(btnMore);
+      frag.appendChild(moreWrap);
+    }
+
     container.appendChild(frag);
   }
 
@@ -677,7 +697,10 @@
     if (conv.sub_conversations > 0) metaParts.push(`含 ${conv.sub_conversations} 個子任務`);
     let metaHtml = metaParts.map((m) => `<span>${escapeHtml(m)}</span>`).join("");
     if (conv.drive_url) {
-      metaHtml += `<a href="${escapeHtml(conv.drive_url)}" target="_blank" rel="noopener noreferrer">開啟原始 Google 文件 ↗</a>`;
+      const linkLabel = conv.drive_url.includes("gemini.google.com")
+        ? "開啟原始 Gemini 對話 ↗"
+        : "開啟原始 Google 文件 ↗";
+      metaHtml += `<a href="${escapeHtml(conv.drive_url)}" target="_blank" rel="noopener noreferrer">${linkLabel}</a>`;
     }
     $("reader-meta").innerHTML = metaHtml;
 

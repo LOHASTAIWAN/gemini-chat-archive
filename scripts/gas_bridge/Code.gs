@@ -154,7 +154,24 @@ function resolveAndExtractItems_(item, folderLabel, strictTakeout) {
     var extracted = [];
     for (var u = 0; u < unzipped.length; u++) {
       var entry = unzipped[u];
-      var kind = isGeminiTakeoutEntryName_(entry.getName());
+      var eName = String(entry.getName() || "").replace(/\\/g, "/");
+      if (/^conversations\/.+\.md$/i.test(eName)) {
+        var mdText = entry.getDataAsString("UTF-8").trim();
+        if (mdText) {
+          extracted.push({
+            kind: "doc",
+            id: fid + "_" + eName.replace(/[^a-zA-Z0-9_-]/g, "_"),
+            name: eName.split("/").pop(),
+            createdTime: info.createdTime || info.modifiedTime || "",
+            modifiedTime: info.modifiedTime || "",
+            webViewLink: info.webViewLink || "",
+            folder: "Gemini 自動備份庫",
+            content: mdText.slice(0, 14000),
+          });
+        }
+        continue;
+      }
+      var kind = isGeminiTakeoutEntryName_(eName);
       if (!kind) continue;
       var rawText = entry.getDataAsString("UTF-8");
       if (kind === "takeout_html") {
@@ -163,7 +180,7 @@ function resolveAndExtractItems_(item, folderLabel, strictTakeout) {
           extracted.push({
             kind: "takeout_html",
             id: fid + "_p" + c,
-            name: entry.getName(),
+            name: eName,
             modifiedTime: info.modifiedTime || "",
             folder: folderLabel,
             content: htmlChunks[c],

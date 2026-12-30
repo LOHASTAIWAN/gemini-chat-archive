@@ -74,7 +74,7 @@ def _download_drive_folder_cli(
     folder_id: str,
     dest_dir: Path,
     strict_takeout_folder: bool = False,
-    max_archive_mb: float = 250.0,
+    max_archive_mb: float = 2048.0,
 ) -> int:
     if not folder_id:
         return 0
@@ -307,7 +307,7 @@ def fetch_via_drive_rest_api(
                     raw = api_get(f"https://www.googleapis.com/drive/v3/files/{fid}/export?mimeType=text/plain")
                 out_file.write_bytes(raw)
             elif is_candidate_takeout_file(name, strict_takeout_folder=strict_takeout):
-                if size_bytes > 250 * 1024 * 1024:
+                if size_bytes > 2048 * 1024 * 1024:
                     continue
                 ext = ".tar.gz" if name.lower().endswith(".tar.gz") else Path(name).suffix.lower()
                 prefix = "takeout_" if any(k in name.lower() for k in ("activity", "我的活動", "takeout", "gemini")) else ""
