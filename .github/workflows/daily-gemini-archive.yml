@@ -66,6 +66,7 @@ jobs:
 
       - name: Pull latest Drive sources via OAuth (if GDRIVE_REFRESH_TOKEN secret is configured)
         if: github.event_name != 'repository_dispatch'
+        id: gdrive_sync
         env:
           ARCHIVE_PASSWORD: ${{ secrets.ARCHIVE_PASSWORD }}
           GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
@@ -77,12 +78,15 @@ jobs:
         run: |
           if [ -z "$ARCHIVE_PASSWORD" ]; then
             echo "::warning::ARCHIVE_PASSWORD secret is not set; skipping rebuild."
+            echo "status=skipped_no_password" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -n "$GDRIVE_REFRESH_TOKEN" ] && [ -n "$GDRIVE_CLIENT_ID" ] && [ -n "$GDRIVE_CLIENT_SECRET" ]; then
             python3 scripts/sync_from_gdrive_cli.py --repo-root "$PWD" --merge-existing
+            echo "status=synced" >> "$GITHUB_OUTPUT"
           else
-            echo "[info] GDRIVE_REFRESH_TOKEN not set; cloud sync accepts Google Apps Script bridge pushes and Windows 22:00 scheduled syncs."
+            echo "::warning::GDRIVE_REFRESH_TOKEN / GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET 尚未設定，雲端排程未從 Google Drive 拉取新資料（僅接受 GAS Bridge 推送與本機同步）。"
+            echo "status=skipped_no_gdrive_oauth" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Strict Zero-Plaintext Security Audit
@@ -100,3 +104,21 @@ jobs:
           else
             echo "No encrypted archive changes detected."
           fi
+
+      - name: Write Sync Summary Report
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os, pathlib
+          m = json.loads(pathlib.Path("data/manifest.json").read_text(encoding="utf-8"))
+          s = m.get("stats", {})
+          print("### Daily Gemini Archive Sync Report")
+          print(f"- **Trigger**: `{os.environ.get('GITHUB_EVENT_NAME', '')}`")
+          print(f"- **Drive OAuth Sync Status**: `{os.environ.get('SYNC_STATUS', 'n/a')}`")
+          print(f"- **Manifest Last Updated**: `{m.get('updated_at_display', '')}`")
+          print(f"- **Total Conversations**: `{s.get('total_conversations', 0)}` ({s.get('total_turns', 0)} turns)")
+          print(f"- **Date Range**: `{s.get('date_range', {}).get('earliest', '')}` → `{s.get('date_range', {}).get('latest', '')}`")
+          print(f"- **Sources**: `{json.dumps(s.get('sources', {}), ensure_ascii=False)}`")
+          PY
+        env:
+          SYNC_STATUS: ${{ steps.gdrive_sync.outputs.status || github.event_name }}

@@ -178,6 +178,20 @@ def fetch_via_gdrive_cli(
     if summaries_db_id:
         print(f"[sync] Downloading conversation_summaries.db ({summaries_db_id})...")
         run_gdrive(["readonly", "download", summaries_db_id, "-o", str(summaries_path)])
+        try:
+            db_info = json.loads(run_gdrive(["readonly", "info", summaries_db_id, "--json"]))
+            parent_ids = db_info.get("parents") or []
+            if parent_ids:
+                mem_items = json.loads(run_gdrive(["readonly", "ls", parent_ids[0], "--max", "50", "--json"]))
+                for sidecar in ("conversation_summaries.db-wal", "conversation_summaries.db-shm"):
+                    match = next((x for x in mem_items if x.get("name") == sidecar and x.get("id")), None)
+                    if match:
+                        out_sidecar = agy_dir / sidecar
+                        run_gdrive(["readonly", "download", match["id"], "-o", str(out_sidecar)])
+                        sz = out_sidecar.stat().st_size if out_sidecar.exists() else 0
+                        print(f"[sync] Downloaded {sidecar} ({sz} bytes)")
+        except Exception as exc:
+            print(f"[sync] Warning: could not fetch WAL/SHM sidecars: {exc}")
 
     if max_conv_dbs > 0 and conversations_dir_id:
         print(f"[sync] Listing conversations folder ({conversations_dir_id})...")
@@ -216,7 +230,10 @@ def fetch_via_gdrive_cli(
             continue
         print(f"[sync] Scanning Google Takeout folder ({tid})...")
         t_total += _download_drive_folder_cli(tid, takeout_dir / tid, strict_takeout_folder=True)
-    print(f"[sync] Downloaded {t_total} Gemini Takeout candidate files from Takeout folders.")
+    if takeout_dir_ids:
+        print(f"[sync] Downloaded {t_total} Gemini Takeout candidate files from Takeout folders.")
+    else:
+        print("[sync] Skipped root Takeout folder scan (--skip-takeout).")
 
     return summaries_path if summaries_path.exists() else None, conv_dir, gem_dir, takeout_dir
 
@@ -346,6 +363,7 @@ def main() -> int:
     )
     parser.add_argument("--max-conv-dbs", type=int, default=90)
     parser.add_argument("--max-conv-mb", type=float, default=12.0)
+    parser.add_argument("--skip-takeout", action="store_true", help="Skip downloading root Takeout folder (preserves existing merged Takeout records)")
     parser.add_argument("--merge-existing", action="store_true", default=True)
     args = parser.parse_args()
 
@@ -354,10 +372,13 @@ def main() -> int:
         print("ERROR: ARCHIVE_PASSWORD environment variable is required.", file=sys.stderr)
         return 2
 
-    env_takeout = [x.strip() for x in os.environ.get("TAKEOUT_DIR_IDS", "").split(",") if x.strip()]
-    takeout_ids = args.takeout_dir_id if args.takeout_dir_id is not None else (
-        env_takeout or [DEFAULT_GDRIVE_TAKEOUT_DIR_ID]
-    )
+    if args.skip_takeout:
+        takeout_ids: list[str] = []
+    else:
+        env_takeout = [x.strip() for x in os.environ.get("TAKEOUT_DIR_IDS", "").split(",") if x.strip()]
+        takeout_ids = args.takeout_dir_id if args.takeout_dir_id is not None else (
+            env_takeout or [DEFAULT_GDRIVE_TAKEOUT_DIR_ID]
+        )
 
     stage_dir = Path(tempfile.mkdtemp(prefix="gemini_archive_stage_"))
     try:
