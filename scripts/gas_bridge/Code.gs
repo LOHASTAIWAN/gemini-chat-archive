@@ -1,40 +1,44 @@
 /**
- * Google Apps Script — Gemini & Google Takeout 雲端免開機橋接腳本（每日 22:00 台北時間）
+ * Google Apps Script — Gemini & Google Takeout 雙倉庫 07:40 雲端免開機橋接腳本
  *
- * 自動雙資料夾監控：
- *  1. Gemini_對話匯出（含子資料夾 Takeout_放置區）：183APzLFAQpVWAAOZTnjkaDO55trOHLnb
- *  2. Google Takeout 預設資料夾（Takeout）：1uOwModHvprDQTKCG3GPBLQYp6C0hMBNc_XGWREJNP1TQ7MErlWvzt-lB1mjYROXBqTNntBAB
+ * 同步目標倉庫（一次掃描，自動雙軌推送）：
+ *  1. LOHASTAIWAN/gemini-chat-archive（加密版 AES-256-GCM 全對話時間軸）
+ *  2. LOHASTAIWAN/gemini-archive（公開版 AI 知識煉金精裝電子書，含自動隱私過濾與金鑰脫敏）
  *
- * 支援檔案類型：
- *  - Google 文件（含捷徑，自動匯出 Markdown）
- *  - Google Takeout 原始 `.zip`（免手動解壓！直接由雲端 `Utilities.unzip` 抽出 Gemini 活動 HTML/JSON）
- *  - 已解壓之 `MyActivity.html` / `我的活動.html` / `MyActivity.json` / `.md` / `.txt`
+ * 自動三資料夾監控：
+ *  1. Gemini_對話匯出：183APzLFAQpVWAAOZTnjkaDO55trOHLnb
+ *  2. Takeout_放置區：13w9AANGSD9oBXsVk1aYkapjB9UbtiXUK
+ *  3. Google Takeout 預設資料夾：1uOwModHvprDQTKCG3GPBLQYp6C0hMBNc_XGWREJNP1TQ7MErlWvzt-lB1mjYROXBqTNntBAB
  *
- * 硬性限制安全設計：
- *  - 免手動開啟「進階 Drive 服務」，全程使用 UrlFetchApp + ScriptApp.getOAuthToken()
- *  - 4.3 分鐘（258 秒）安全執行切片，絕不觸及 6 分鐘上限
- *  - 單檔 ZIP 上限 45 MB（符合 GAS UrlFetchApp 50 MB 記憶體限制）；大型 ZIP 建議由本機 22:00 排程自動解壓
- *  - 嚴格只讀 Drive，絕不修改、移動或刪除任何原始檔案
+ * 使用方式（只需做一次）：
+ *  1. 覆蓋貼上本程式碼至 script.google.com 專案並儲存。
+ *  2. 確認「專案設定 → 指令碼屬性」已填入 GITHUB_TOKEN（具 repo 權限之 PAT）。
+ *  3. 上方函式選單選擇 `setupDaily0740Trigger` 並按「執行」即完成每日 07:40（台北時間）自動排程。
+ *  4. 如需立即測試同步一次，選擇 `syncGeminiExportsToGitHub` 按「執行」即可。
  */
 
 var CONFIG = {
   GITHUB_OWNER: "LOHASTAIWAN",
-  GITHUB_REPO: "gemini-chat-archive",
+  GITHUB_REPOS: [
+    "gemini-chat-archive",
+    "gemini-archive",
+  ],
   WATCH_FOLDERS: [
     { id: "183APzLFAQpVWAAOZTnjkaDO55trOHLnb", label: "Gemini 對話匯出", strictTakeout: false },
     { id: "13w9AANGSD9oBXsVk1aYkapjB9UbtiXUK", label: "Takeout_放置區", strictTakeout: false },
     { id: "1uOwModHvprDQTKCG3GPBLQYp6C0hMBNc_XGWREJNP1TQ7MErlWvzt-lB1mjYROXBqTNntBAB", label: "Takeout", strictTakeout: true },
   ],
-  MAX_EXECUTION_MS: 258000, // 4.3 分鐘安全切片
+  DAILY_LOOKBACK_DAYS: 14,   // 每日 07:40 排程僅掃描近 14 天內更新檔案（防漏又省時；完整歷史已回補）
+  MAX_EXECUTION_MS: 258000,  // 4.3 分鐘安全切片（絕不觸及 GAS 6 分鐘上限）
   MAX_ZIP_BYTES: 45 * 1024 * 1024, // 45 MB GAS 安全記憶體上限
-  MAX_DISPATCH_CHARS: 52000, // 控制 GitHub repository_dispatch 單批大小 < 64 KB
-  SKIP_KEYWORDS: ["googlephoto", "classic site", "100epa2", "photos-"],
+  MAX_DISPATCH_CHARS: 50000, // 控制 GitHub repository_dispatch 單批大小 < 64 KB
+  SKIP_KEYWORDS: ["googlephoto", "classic site", "100epa2", "photos-", "backup_manifest"],
 };
 
 function getGitHubToken_() {
   var token = PropertiesService.getScriptProperties().getProperty("GITHUB_TOKEN");
   if (!token) {
-    throw new Error("請先於『專案設定 → 指令碼屬性』新增 GITHUB_TOKEN。");
+    throw new Error("請先於『專案設定 → 指令碼屬性』新增 GITHUB_TOKEN（具 repo 權限）。");
   }
   return token.trim();
 }
@@ -55,7 +59,7 @@ function driveApiGet_(url) {
 function listFolderFiles_(folderId) {
   var q = encodeURIComponent("'" + folderId + "' in parents and trashed = false");
   var fields = encodeURIComponent("files(id,name,mimeType,size,createdTime,modifiedTime,webViewLink,shortcutDetails)");
-  var url = "https://www.googleapis.com/drive/v3/files?q=" + q + "&fields=" + fields + "&pageSize=200";
+  var url = "https://www.googleapis.com/drive/v3/files?q=" + q + "&fields=" + fields + "&pageSize=200&orderBy=modifiedTime desc";
   var data = JSON.parse(driveApiGet_(url).getContentText());
   return data.files || [];
 }
@@ -82,6 +86,13 @@ function shouldSkipName_(name, strictTakeout) {
     return low.indexOf("takeout") === -1 && low.indexOf("gemini") === -1 && low.indexOf("activity") === -1;
   }
   return false;
+}
+
+function isWithinLookback_(modifiedTime, lookbackDays) {
+  if (!lookbackDays || lookbackDays <= 0 || !modifiedTime) return true;
+  var ms = Date.parse(modifiedTime);
+  if (isNaN(ms)) return true;
+  return (Date.now() - ms) <= lookbackDays * 86400 * 1000;
 }
 
 function splitTakeoutHtmlChunks_(rawHtml, maxChars) {
@@ -142,10 +153,10 @@ function resolveAndExtractItems_(item, folderLabel, strictTakeout) {
     }];
   }
 
-  // 2. Google Takeout ZIP -> Direct Server-Side Unzip!
+  // 2. ZIP（Gemini 每日差異備份 / 全量備份 / Takeout 小型壓縮包）
   if (/\.zip$/i.test(name) || mime === "application/zip" || mime === "application/x-zip-compressed") {
     if (sizeBytes > CONFIG.MAX_ZIP_BYTES) {
-      Logger.log("跳過超過 45MB 之大型壓縮檔（請由本機 22:00 排程處理）: " + name);
+      Logger.log("跳過超過 45MB 之大型壓縮檔（歷史已回補）: " + name);
       return [];
     }
     var zipBlob = driveApiGet_("https://www.googleapis.com/drive/v3/files/" + fid + "?alt=media").getBlob();
@@ -210,7 +221,7 @@ function resolveAndExtractItems_(item, folderLabel, strictTakeout) {
     return extracted;
   }
 
-  // 3. Loose Takeout HTML / JSON or Markdown / Text
+  // 3. 散裝 Takeout HTML / JSON 或 Markdown / Text
   if (/\.html?$/i.test(name) && (name.toLowerCase().indexOf("activity") !== -1 || name.indexOf("我的活動") !== -1 || name.toLowerCase().indexOf("gemini") !== -1)) {
     var htmlRaw = driveApiGet_("https://www.googleapis.com/drive/v3/files/" + fid + "?alt=media").getContentText("UTF-8");
     return splitTakeoutHtmlChunks_(htmlRaw, CONFIG.MAX_DISPATCH_CHARS - 4000).map(function (ch, idx) {
@@ -243,34 +254,39 @@ function resolveAndExtractItems_(item, folderLabel, strictTakeout) {
 
 function dispatchToGitHub_(items) {
   var token = getGitHubToken_();
-  var url = "https://api.github.com/repos/" + CONFIG.GITHUB_OWNER + "/" + CONFIG.GITHUB_REPO + "/dispatches";
-  var resp = UrlFetchApp.fetch(url, {
-    method: "post",
-    contentType: "application/json",
-    headers: {
-      Authorization: "Bearer " + token,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
+  var payloadStr = JSON.stringify({
+    event_type: "gas-gemini-sync",
+    client_payload: {
+      synced_at: new Date().toISOString(),
+      items: items,
     },
-    payload: JSON.stringify({
-      event_type: "gas-gemini-sync",
-      client_payload: {
-        synced_at: new Date().toISOString(),
-        items: items,
-      },
-    }),
-    muteHttpExceptions: true,
   });
-  var code = resp.getResponseCode();
-  if (code !== 204) {
-    throw new Error("GitHub dispatch failed HTTP " + code + ": " + resp.getContentText().slice(0, 300));
+
+  for (var r = 0; r < CONFIG.GITHUB_REPOS.length; r++) {
+    var repo = CONFIG.GITHUB_REPOS[r];
+    var url = "https://api.github.com/repos/" + CONFIG.GITHUB_OWNER + "/" + repo + "/dispatches";
+    var resp = UrlFetchApp.fetch(url, {
+      method: "post",
+      contentType: "application/json",
+      headers: {
+        Authorization: "Bearer " + token,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      payload: payloadStr,
+      muteHttpExceptions: true,
+    });
+    var code = resp.getResponseCode();
+    if (code !== 204) {
+      Logger.log("推送至 " + repo + " 失敗 HTTP " + code + ": " + resp.getContentText().slice(0, 260));
+    } else {
+      Logger.log("已成功觸發 " + CONFIG.GITHUB_OWNER + "/" + repo + "（" + items.length + " 筆片段）");
+    }
+    Utilities.sleep(400);
   }
 }
 
-/**
- * 每日晚上 22:00 自動執行：掃描 Gemini_對話匯出、Takeout_放置區 與 Google Drive Takeout 資料夾
- */
-function syncGeminiExportsToGitHub() {
+function runSyncWithLookback_(lookbackDays) {
   var startMs = Date.now();
   var batch = [];
   var batchChars = 0;
@@ -285,6 +301,8 @@ function syncGeminiExportsToGitHub() {
         break;
       }
       if (files[i].mimeType === "application/vnd.google-apps.folder") continue;
+      if (!isWithinLookback_(files[i].modifiedTime, lookbackDays)) continue;
+
       try {
         var extracted = resolveAndExtractItems_(files[i], folderCfg.label, folderCfg.strictTakeout);
         for (var k = 0; k < extracted.length; k++) {
@@ -294,7 +312,7 @@ function syncGeminiExportsToGitHub() {
             sentItems += batch.length;
             batch = [];
             batchChars = 0;
-            Utilities.sleep(1500);
+            Utilities.sleep(1200);
           }
           batch.push(extracted[k]);
           batchChars += sz;
@@ -310,13 +328,27 @@ function syncGeminiExportsToGitHub() {
     sentItems += batch.length;
   }
 
-  Logger.log("同步完成：共推送 " + sentItems + " 筆資料片段至 GitHub Actions 加密建置。");
+  Logger.log("雙倉庫同步完成：共推送 " + sentItems + " 筆資料片段至 " + CONFIG.GITHUB_REPOS.join(" & "));
 }
 
 /**
- * 一鍵建立每日晚上 22:00（台北時間）定時觸發器
+ * 每日上午 07:40 自動執行（僅掃描近 14 天新增／異動檔案，省時不漏檔）
  */
-function setupDaily2200Trigger() {
+function syncGeminiExportsToGitHub() {
+  runSyncWithLookback_(CONFIG.DAILY_LOOKBACK_DAYS);
+}
+
+/**
+ * 手動全量重掃（不限天數，必要時可手動執行）
+ */
+function syncAllHistoryToGitHub() {
+  runSyncWithLookback_(0);
+}
+
+/**
+ * 一鍵建立每日上午 07:40（台北時間）雙倉庫定時觸發器
+ */
+function setupDaily0740Trigger() {
   var triggers = ScriptApp.getProjectTriggers();
   for (var i = 0; i < triggers.length; i++) {
     if (triggers[i].getHandlerFunction() === "syncGeminiExportsToGitHub") {
@@ -325,9 +357,15 @@ function setupDaily2200Trigger() {
   }
   ScriptApp.newTrigger("syncGeminiExportsToGitHub")
     .timeBased()
-    .atHour(22)
+    .atHour(7)
+    .nearMinute(40)
     .everyDays(1)
     .inTimezone("Asia/Taipei")
     .create();
-  Logger.log("已建立每日 22:00 (Asia/Taipei) 自動同步觸發器（監控 Gemini_對話匯出 + Takeout_放置區 + Takeout）！");
+  Logger.log("已建立每日 07:40 (Asia/Taipei) 雙倉庫自動同步觸發器（gemini-chat-archive + gemini-archive）！");
+}
+
+/** 向下相容舊函式名稱，同樣改設為每日 07:40 */
+function setupDaily2200Trigger() {
+  setupDaily0740Trigger();
 }
