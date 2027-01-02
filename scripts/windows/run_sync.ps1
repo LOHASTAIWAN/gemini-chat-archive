@@ -80,6 +80,11 @@ try {
     & python @PyArgs
     if ($LASTEXITCODE -ne 0) { throw "build_archive.py failed with exit code $LASTEXITCODE" }
 
+    if ($env:GEMINI_API_KEY -and (Test-Path "scripts\enrich_knowledge.py")) {
+        Write-Host "[ENRICH] Running incremental AI Knowledge Alchemy (up to 10 conversations)..." -ForegroundColor Yellow
+        & python "scripts\enrich_knowledge.py" "--output-dir" "data" "--limit" "10"
+    }
+
     & python "scripts\build_archive.py" "--audit"
     if ($LASTEXITCODE -ne 0) { throw "Zero-plaintext security audit failed!" }
 

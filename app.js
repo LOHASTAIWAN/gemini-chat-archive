@@ -1,10 +1,11 @@
 /**
- * Gemini & Antigravity Encrypted Archive Web App (v2.1)
- * - Ultra-Compact Top Header & Collapsible Panels
- * - Period Granularity Filtering: 全部 / 每週 / 每月 / 每季 / 每半年 / 每年
- * - Dynamic Interactive Topic Word Cloud per Selected Time Period
- * - True Full-Page Editorial Reading View (Single Conversation + Entire Day Continuous Mode)
- * - Extracted Article / Web Link Panel & Left Quick-Jump Outline
+ * Gemini & Antigravity Encrypted Hardcover E-Book Archive (v2.2)
+ * - 3 Eye-Care Reading Themes: 暖心米白紙張 (sepia, default) / 純淨白 (light) / 夜間暗黑 (dark)
+ * - 3-Tier Chinese E-Book Typography: 標準 / 大 / 特大 (line-height 1.85 + Noto Serif TC)
+ * - AI Knowledge Alchemy Visual Bookplate: Score, Evidence Audit, Logic Chain,
+ *   Comparison Table, Live Mermaid SVG Diagram, 3D Thinking, Interactive Micro-Actions
+ * - Period Granularity Filtering (全部/每週/每月/每季/每半年/每年) + Dynamic Topic Word Cloud
+ * - True Full-Page Reader (Single Conversation + Entire Day Continuous Mode)
  */
 
 (function () {
@@ -12,6 +13,8 @@
 
   const SESSION_PW_KEY = "gemini_archive_session_pw_v2";
   const THEME_KEY = "gemini_archive_theme";
+  const FONTSIZE_KEY = "gemini_archive_fontsize";
+  const ACTION_CHECK_PREFIX = "gemini_micro_action_";
 
   const state = {
     manifest: null,
@@ -21,17 +24,17 @@
     filtered: [],
     renderLimit: 80,
     currentConvIndex: -1,
-    readerMode: "single", // "single" | "daily"
+    readerMode: "single",
     readerDayDate: null,
     readerDayConvs: [],
-    readerFontSize: 16,
     readerWide: false,
     view: "timeline",
     source: "all",
     category: "all",
     slot: "all",
     onlyLinks: false,
-    periodGranularity: "all", // all | week | month | quarter | half_year | year
+    onlyEnriched: false,
+    periodGranularity: "all",
     periodValue: "all",
     availablePeriods: [],
     selectedTopic: null,
@@ -157,6 +160,10 @@
     }
   }
 
+  function hasEnriched(conv) {
+    return Boolean(conv && conv.enriched_data && conv.enriched_data.score && conv.enriched_data.score.value);
+  }
+
   function computeIsoWeek(isoDate) {
     const [y, m, d] = isoDate.split("-").map(Number);
     const dt = new Date(Date.UTC(y, m - 1, d));
@@ -198,9 +205,7 @@
       const [y, m] = value.split("-");
       return `${y} 年 ${Number(m)} 月`;
     }
-    if (granularity === "week") {
-      return `${value} 週`;
-    }
+    if (granularity === "week") return `${value} 週`;
     return value;
   }
 
@@ -229,7 +234,6 @@
       let s = escapeHtml(line);
       s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
       s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-      // Auto-link bare URLs not already inside href=""
       s = s.replace(/(^|[\s(（])(https?:\/\/[^\s<>")）]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
       s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
       s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
@@ -238,7 +242,6 @@
 
     for (let i = 0; i < lines.length; i++) {
       const trimmed = lines[i].trim();
-
       if (trimmed.startsWith("\u0000CODEBLOCK_") && trimmed.endsWith("\u0000")) {
         closeLists();
         const idx = Number(trimmed.replace(/\u0000CODEBLOCK_(\d+)\u0000/, "$1"));
@@ -248,9 +251,7 @@
         );
         continue;
       }
-
       if (!trimmed) { closeLists(); continue; }
-
       if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
         const cells = trimmed.slice(1, -1).split("|").map((c) => c.trim());
         const nextLine = (lines[i + 1] || "").trim();
@@ -271,23 +272,9 @@
       }
 
       const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
-      if (hMatch) {
-        closeLists();
-        htmlParts.push(`<h${hMatch[1].length}>${inlineFormat(hMatch[2])}</h${hMatch[1].length}>`);
-        continue;
-      }
-
-      if (trimmed.startsWith("> ")) {
-        closeLists();
-        htmlParts.push(`<blockquote>${inlineFormat(trimmed.slice(2))}</blockquote>`);
-        continue;
-      }
-
-      if (/^---+$/.test(trimmed)) {
-        closeLists();
-        htmlParts.push("<hr>");
-        continue;
-      }
+      if (hMatch) { closeLists(); htmlParts.push(`<h${hMatch[1].length}>${inlineFormat(hMatch[2])}</h${hMatch[1].length}>`); continue; }
+      if (trimmed.startsWith("> ")) { closeLists(); htmlParts.push(`<blockquote>${inlineFormat(trimmed.slice(2))}</blockquote>`); continue; }
+      if (/^---+$/.test(trimmed)) { closeLists(); htmlParts.push("<hr>"); continue; }
 
       const ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
       if (ulMatch) {
@@ -296,7 +283,6 @@
         htmlParts.push(`<li>${inlineFormat(ulMatch[1])}</li>`);
         continue;
       }
-
       const olMatch = trimmed.match(/^\d+[.)]\s+(.+)$/);
       if (olMatch) {
         if (inUl) { htmlParts.push("</ul>"); inUl = false; }
@@ -304,17 +290,15 @@
         htmlParts.push(`<li>${inlineFormat(olMatch[1])}</li>`);
         continue;
       }
-
       closeLists();
       htmlParts.push(`<p>${inlineFormat(trimmed)}</p>`);
     }
-
     closeLists();
     return { html: htmlParts.join("\n"), codeBlocks };
   }
 
   // ---------------------------------------------------------------------------
-  // Toast & Theme
+  // Toast, 3 Eye-Care Themes (sepia/light/dark) & 3-Tier Font Size (md/lg/xl)
   // ---------------------------------------------------------------------------
 
   let toastTimer = null;
@@ -326,23 +310,40 @@
     toastTimer = setTimeout(() => el.classList.add("hidden"), 2400);
   }
 
-  function syncThemeButton() {
-    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-    $("theme-toggle-label").textContent = isDark ? "淺色" : "深色";
+  function applyTheme(theme) {
+    const valid = theme === "light" || theme === "dark" ? theme : "sepia";
+    document.documentElement.setAttribute("data-theme", valid);
+    try { localStorage.setItem(THEME_KEY, valid); } catch {}
+    document.querySelectorAll("[data-set-theme]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-set-theme") === valid);
+    });
+    // Re-render active Mermaid diagram if reader is open so colors match theme
+    if (!$("reader-page").classList.contains("hidden") && state.readerMode === "single" && state.currentConvIndex >= 0) {
+      const conv = state.filtered[state.currentConvIndex];
+      if (hasEnriched(conv)) renderMermaidInside($("reader-alchemy-host"), conv.enriched_data.mermaid_diagram);
+    }
   }
 
-  function initTheme() {
-    syncThemeButton();
-    $("btn-theme-toggle").addEventListener("click", () => {
-      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-      if (isDark) {
-        document.documentElement.removeAttribute("data-theme");
-        localStorage.setItem(THEME_KEY, "light");
-      } else {
-        document.documentElement.setAttribute("data-theme", "dark");
-        localStorage.setItem(THEME_KEY, "dark");
-      }
-      syncThemeButton();
+  function applyFontSize(sz) {
+    const valid = sz === "lg" || sz === "xl" ? sz : "md";
+    document.documentElement.setAttribute("data-fontsize", valid);
+    try { localStorage.setItem(FONTSIZE_KEY, valid); } catch {}
+    document.querySelectorAll("[data-set-fontsize]").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-set-fontsize") === valid);
+    });
+  }
+
+  function initThemeAndTypography() {
+    const curTheme = document.documentElement.getAttribute("data-theme") || "sepia";
+    const curSize = document.documentElement.getAttribute("data-fontsize") || "md";
+    applyTheme(curTheme);
+    applyFontSize(curSize);
+
+    document.querySelectorAll("[data-set-theme]").forEach((btn) => {
+      btn.addEventListener("click", () => applyTheme(btn.getAttribute("data-set-theme")));
+    });
+    document.querySelectorAll("[data-set-fontsize]").forEach((btn) => {
+      btn.addEventListener("click", () => applyFontSize(btn.getAttribute("data-set-fontsize")));
     });
   }
 
@@ -364,7 +365,8 @@
     $("topbar-updated").textContent = (state.manifest.updated_at_display || "已同步").replace(" (UTC+8)", "");
     $("vault-total-convs").textContent = String(stats.total_conversations ?? "0");
     $("vault-total-turns").textContent = String(stats.total_turns ?? "0");
-    $("vault-active-days").textContent = String(stats.active_days ?? "0");
+    const enrichedCnt = stats.enriched_conversations || 0;
+    $("vault-active-days").textContent = `${stats.active_days ?? "0"} 天 / ${enrichedCnt} 煉金`;
     const dr = stats.date_range || {};
     $("vault-date-range").textContent = dr.earliest && dr.latest ? `${dr.earliest.slice(0, 7)} → ${dr.latest.slice(0, 7)}` : "—";
   }
@@ -395,7 +397,7 @@
       $("unlock-password").select();
     } finally {
       btn.disabled = false;
-      btn.textContent = "解鎖並載入全部對話紀錄";
+      btn.textContent = "解鎖並開啟精裝閱讀庫";
     }
   }
 
@@ -416,7 +418,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Workspace Initialization & Period Selector
+  // Workspace, Period Selector, Topic Word Cloud & Heatmap
   // ---------------------------------------------------------------------------
 
   function enterWorkspace() {
@@ -432,12 +434,17 @@
     const agyCount = convs.filter((c) => c.source === "antigravity").length;
     const gemCount = convs.filter((c) => c.source !== "antigravity").length;
     const daysCount = new Set(convs.map((c) => c.date).filter(Boolean)).size;
+    const enrichedCount = convs.filter(hasEnriched).length;
 
     $("kpi-total").textContent = String(convs.length);
     $("kpi-turns").textContent = String(totalTurns);
     $("kpi-days").textContent = String(daysCount);
     $("kpi-agy").textContent = String(agyCount);
     $("kpi-gem").textContent = String(gemCount);
+    if (enrichedCount > 0) {
+      $("kpi-enriched").textContent = String(enrichedCount);
+      $("kpi-enriched-wrap").classList.remove("hidden");
+    }
 
     populateCategoryDropdown();
     rebuildPeriodSelector();
@@ -464,23 +471,19 @@
     const gran = state.periodGranularity;
     const navEl = $("period-nav");
     const sel = $("period-select");
-
     if (gran === "all") {
       navEl.classList.add("hidden");
       state.periodValue = "all";
       state.availablePeriods = [];
       return;
     }
-
     const counts = new Map();
     for (const c of state.conversations) {
       const k = getConvPeriodKey(c, gran);
       if (k && k !== "unknown") counts.set(k, (counts.get(k) || 0) + 1);
     }
-
     const sortedKeys = [...counts.keys()].sort((a, b) => b.localeCompare(a));
     state.availablePeriods = sortedKeys;
-
     sel.innerHTML = "";
     sortedKeys.forEach((k) => {
       const opt = document.createElement("option");
@@ -488,10 +491,7 @@
       opt.textContent = `${formatPeriodLabel(gran, k)} (${counts.get(k)} 筆)`;
       sel.appendChild(opt);
     });
-
-    if (!sortedKeys.includes(state.periodValue)) {
-      state.periodValue = sortedKeys[0] || "all";
-    }
+    if (!sortedKeys.includes(state.periodValue)) state.periodValue = sortedKeys[0] || "all";
     sel.value = state.periodValue;
     navEl.classList.remove("hidden");
     syncPeriodNavButtons();
@@ -499,14 +499,9 @@
 
   function syncPeriodNavButtons() {
     const idx = state.availablePeriods.indexOf(state.periodValue);
-    // sortedKeys[0] is newest, last is oldest
     $("btn-period-next").disabled = idx <= 0;
     $("btn-period-prev").disabled = idx < 0 || idx >= state.availablePeriods.length - 1;
   }
-
-  // ---------------------------------------------------------------------------
-  // Dynamic Topic Word Cloud (Scales per Active Time Period)
-  // ---------------------------------------------------------------------------
 
   function renderTopicWordCloud(baseList) {
     const box = $("wordcloud-box");
@@ -521,10 +516,10 @@
     const counts = new Map();
     for (const c of baseList) {
       const topics = Array.isArray(c.topics) && c.topics.length ? c.topics : [c.category].filter(Boolean);
-      const seenInConv = new Set();
+      const seen = new Set();
       for (const t of topics) {
-        if (!t || seenInConv.has(t)) continue;
-        seenInConv.add(t);
+        if (!t || seen.has(t)) continue;
+        seen.add(t);
         counts.set(t, (counts.get(t) || 0) + 1);
       }
     }
@@ -538,8 +533,6 @@
     const maxCnt = sorted[0][1];
     const minCnt = sorted[sorted.length - 1][1];
     const span = Math.max(1, maxCnt - minCnt);
-
-    // Deterministic visual interleaving so largest words sit harmoniously near center/spread
     const arranged = [];
     sorted.forEach((entry, i) => {
       if (i % 2 === 0) arranged.push(entry);
@@ -550,11 +543,9 @@
     arranged.forEach(([topic, cnt], idx) => {
       const ratio = (cnt - minCnt) / span;
       const fontSizeRem = (0.78 + Math.pow(ratio, 0.72) * 1.05).toFixed(2);
-      const colorIdx = idx % 6;
-
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `wc-word wc-c${colorIdx}${state.selectedTopic === topic ? " active" : ""}`;
+      btn.className = `wc-word wc-c${idx % 6}${state.selectedTopic === topic ? " active" : ""}`;
       btn.style.fontSize = `${fontSizeRem}rem`;
       btn.title = `${topic}：${cnt} 筆對話`;
       btn.innerHTML = `<span>${escapeHtml(topic)}</span><span class="wc-count">${cnt}</span>`;
@@ -567,26 +558,19 @@
     box.appendChild(frag);
   }
 
-  // ---------------------------------------------------------------------------
-  // Collapsible Activity Calendar Heatmap
-  // ---------------------------------------------------------------------------
-
   function renderHeatmap() {
     const grid = $("heatmap-grid");
     grid.innerHTML = "";
     const dateCounts = {};
     for (const c of state.conversations) dateCounts[c.date] = (dateCounts[c.date] || 0) + 1;
-
     const sortedMonths = [...new Set(state.conversations.map((c) => c.month).filter(Boolean))].sort();
     for (const ym of sortedMonths) {
       const [y, m] = ym.split("-").map(Number);
       const daysInMonth = new Date(y, m, 0).getDate();
       const firstDow = new Date(y, m - 1, 1).getDay();
-
       const mWrap = document.createElement("div");
       mWrap.className = "hm-month";
       mWrap.innerHTML = `<div class="hm-month-label">${ym}</div>`;
-
       const daysGrid = document.createElement("div");
       daysGrid.className = "hm-days";
       for (let pad = 0; pad < firstDow; pad++) {
@@ -615,30 +599,27 @@
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // Filtering & Timeline Rendering
-  // ---------------------------------------------------------------------------
-
   function applyFiltersAndRender() {
     const q = state.query.trim().toLowerCase();
-
-    // Base list (filtered by period, source, category, slot, links, date, search — BEFORE selectedTopic so word cloud stays rich)
     const baseList = state.conversations.filter((c) => {
       if (state.source !== "all" && c.source !== state.source) return false;
       if (state.category !== "all" && c.category !== state.category) return false;
       if (state.slot !== "all" && c.time_slot !== state.slot) return false;
       if (state.onlyLinks && !(c.links && c.links.length)) return false;
+      if (state.onlyEnriched && !hasEnriched(c)) return false;
       if (state.selectedDate && c.date !== state.selectedDate) return false;
       if (state.periodGranularity !== "all" && state.periodValue !== "all") {
         if (getConvPeriodKey(c, state.periodGranularity) !== state.periodValue) return false;
       }
       if (q) {
+        const ed = c.enriched_data || {};
         const metaMatch =
           (c.title || "").toLowerCase().includes(q) ||
           (c.project || "").toLowerCase().includes(q) ||
           (c.category || "").toLowerCase().includes(q) ||
           (c.summary || "").toLowerCase().includes(q) ||
           (c.date || "").includes(q) ||
+          (ed.score && (ed.score.comment || "").toLowerCase().includes(q)) ||
           (c.topics || []).some((t) => t.toLowerCase().includes(q)) ||
           (c.links || []).some((l) => (l.url + " " + l.label + " " + l.site).toLowerCase().includes(q));
         if (metaMatch) return true;
@@ -647,10 +628,8 @@
       return true;
     });
 
-    // Update Word Cloud for the current time period!
     renderTopicWordCloud(baseList);
 
-    // Apply selectedTopic filter
     let list = state.selectedTopic
       ? baseList.filter((c) => (c.topics || []).includes(state.selectedTopic) || c.category === state.selectedTopic)
       : baseList.slice();
@@ -659,6 +638,9 @@
       list.sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || ""));
     } else if (state.sort === "turns") {
       list.sort((a, b) => (b.turn_count || 0) - (a.turn_count || 0) || (b.updated_at || "").localeCompare(a.updated_at || ""));
+    } else if (state.sort === "score") {
+      const getSc = (x) => (hasEnriched(x) ? Number(x.enriched_data.score.value) : -1);
+      list.sort((a, b) => getSc(b) - getSc(a) || (b.updated_at || "").localeCompare(a.updated_at || ""));
     } else {
       list.sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
     }
@@ -666,35 +648,21 @@
     state.filtered = list;
     state.renderLimit = 80;
 
-    // Update status chips
     const hasFilter =
-      state.source !== "all" ||
-      state.category !== "all" ||
-      state.slot !== "all" ||
-      state.onlyLinks ||
-      state.periodGranularity !== "all" ||
-      Boolean(state.selectedTopic) ||
-      Boolean(state.selectedDate) ||
-      Boolean(q);
+      state.source !== "all" || state.category !== "all" || state.slot !== "all" ||
+      state.onlyLinks || state.onlyEnriched || state.periodGranularity !== "all" ||
+      Boolean(state.selectedTopic) || Boolean(state.selectedDate) || Boolean(q);
 
     $("btn-reset-filters").classList.toggle("hidden", !hasFilter);
     $("result-summary").textContent = `顯示 ${list.length} / ${state.conversations.length} 筆對話`;
 
     const tChip = $("active-topic-chip");
-    if (state.selectedTopic) {
-      tChip.textContent = `主題：${state.selectedTopic} ✕`;
-      tChip.classList.remove("hidden");
-    } else {
-      tChip.classList.add("hidden");
-    }
+    if (state.selectedTopic) { tChip.textContent = `主題：${state.selectedTopic} ✕`; tChip.classList.remove("hidden"); }
+    else tChip.classList.add("hidden");
 
     const dChip = $("active-date-chip");
-    if (state.selectedDate) {
-      dChip.textContent = `日期：${state.selectedDate} ✕`;
-      dChip.classList.remove("hidden");
-    } else {
-      dChip.classList.add("hidden");
-    }
+    if (state.selectedDate) { dChip.textContent = `日期：${state.selectedDate} ✕`; dChip.classList.remove("hidden"); }
+    else dChip.classList.add("hidden");
 
     renderArchiveList(list);
   }
@@ -707,7 +675,6 @@
   function renderArchiveList(list) {
     const container = $("archive-content");
     container.innerHTML = "";
-
     if (!list.length) {
       container.innerHTML = '<div class="empty-state"><p>此時間段或條件下尚無符合的對話紀錄，請嘗試切換期間或重設篩選。</p></div>';
       return;
@@ -755,12 +722,10 @@
           ${grp.isDay ? `<button type="button" class="btn btn-xs btn-outline btn-open-day" data-day="${escapeHtml(grp.key)}">📖 全頁閱讀當日全部</button>` : ""}
         </div>
       `;
-
       const openDayBtn = hdr.querySelector(".btn-open-day");
       if (openDayBtn) {
         openDayBtn.addEventListener("click", () => {
-          const dayConvs = list.filter((x) => x.date === grp.key);
-          openDailyFullPage(grp.key, dayConvs);
+          openDailyFullPage(grp.key, list.filter((x) => x.date === grp.key));
         });
       }
       sec.appendChild(hdr);
@@ -770,18 +735,25 @@
 
       grp.items.forEach((conv) => {
         const globalIdx = state.filtered.indexOf(conv);
+        const enriched = hasEnriched(conv);
         const card = document.createElement("article");
-        card.className = "conv-card";
+        card.className = `conv-card${enriched ? " has-alchemy" : ""}`;
         card.tabIndex = 0;
         card.setAttribute("role", "button");
 
         const timeLabel = state.view === "timeline" ? conv.time : `${conv.date} ${conv.time}`;
+        const alchemyBadge = enriched
+          ? `<span class="tag tag-alchemy" title="${escapeHtml(conv.enriched_data.score.comment || "")}">🧪 煉金 ${conv.enriched_data.score.value}/10</span>`
+          : "";
         const linkBadge = conv.links && conv.links.length
           ? `<span class="tag tag-link">🔗 ${escapeHtml(conv.links[0].site)}${conv.links.length > 1 ? ` +${conv.links.length - 1}` : ""}</span>`
           : "";
         const topicHtml = (conv.topics || []).slice(0, 4)
           .map((t) => `<button type="button" class="topic-chip" data-topic="${escapeHtml(t)}">#${escapeHtml(t)}</button>`)
           .join("");
+        const previewText = enriched && conv.enriched_data.score.comment
+          ? `【煉金短評】${conv.enriched_data.score.comment} — ${conv.summary || ""}`
+          : (conv.summary || "");
 
         card.innerHTML = `
           <div class="conv-top">
@@ -789,12 +761,13 @@
               <span class="tag tag-time">${escapeHtml(timeLabel)}</span>
               <span class="tag tag-src-${escapeHtml(conv.source)}">${escapeHtml(conv.source_label)}</span>
               <span class="tag tag-cat">${escapeHtml(conv.category)}</span>
+              ${alchemyBadge}
               ${linkBadge}
             </div>
             <span class="conv-turns">${conv.turn_count || 0} 輪 · ${escapeHtml(conv.time_slot || "")}</span>
           </div>
           <h3 class="conv-title">${highlightQuery(conv.title, state.query)}</h3>
-          <p class="conv-summary">${highlightQuery(conv.summary, state.query)}</p>
+          <p class="conv-summary">${highlightQuery(previewText, state.query)}</p>
           ${topicHtml ? `<div class="conv-topics">${topicHtml}</div>` : ""}
         `;
 
@@ -834,12 +807,179 @@
       moreWrap.appendChild(btnMore);
       frag.appendChild(moreWrap);
     }
-
     container.appendChild(frag);
   }
 
   // ---------------------------------------------------------------------------
-  // True Full-Page Reading View (Single Conversation + Entire Day Mode)
+  // AI Knowledge Alchemy Bookplate & Live Mermaid Renderer
+  // ---------------------------------------------------------------------------
+
+  async function renderMermaidInside(hostEl, diagramCode) {
+    if (!hostEl || !diagramCode) return;
+    const svgBox = hostEl.querySelector(".mermaid-svg-box");
+    if (!svgBox) return;
+
+    if (typeof window.mermaid === "undefined") {
+      svgBox.innerHTML = `<pre class="mermaid-raw-pre">${escapeHtml(diagramCode)}</pre>`;
+      return;
+    }
+
+    const theme = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "neutral";
+    try {
+      window.mermaid.initialize({
+        startOnLoad: false,
+        theme,
+        securityLevel: "strict",
+        fontFamily: '"Noto Sans TC", sans-serif',
+      });
+      const uid = `mmd_${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+      const { svg } = await window.mermaid.render(uid, diagramCode);
+      svgBox.innerHTML = svg;
+    } catch {
+      svgBox.innerHTML = `<pre class="mermaid-raw-pre">${escapeHtml(diagramCode)}</pre>`;
+    }
+  }
+
+  function renderAlchemyBookplate(conv, hostEl) {
+    hostEl.innerHTML = "";
+    if (!hasEnriched(conv)) return false;
+
+    const ed = conv.enriched_data;
+    const sc = ed.score || { value: 7, comment: "" };
+    const ev = ed.evidence_audit || {};
+    const lc = ed.logic_chain || {};
+    const tbl = ed.comparison_table || {};
+    const t3 = ed.thinking_3d || {};
+    const acts = Array.isArray(ed.micro_actions) ? ed.micro_actions : [];
+
+    const mkList = (arr) => (arr || []).map((x) => `<li>${escapeHtml(x)}</li>`).join("");
+
+    const tblHtml = tbl.headers && tbl.headers.length && tbl.rows && tbl.rows.length
+      ? `
+        <div class="alchemy-block">
+          <h3 class="alchemy-sec-title">📊 ${escapeHtml(tbl.title || "結構化比較表")}</h3>
+          <div class="alchemy-table-wrap">
+            <table class="alchemy-table">
+              <thead><tr>${tbl.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead>
+              <tbody>${tbl.rows.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
+            </table>
+          </div>
+        </div>`
+      : "";
+
+    const mermaidHtml = ed.mermaid_diagram
+      ? `
+        <div class="alchemy-block">
+          <h3 class="alchemy-sec-title">
+            <span>🗺️ 結構邏輯圖（Mermaid）</span>
+            <button type="button" class="btn btn-xs btn-ghost btn-toggle-mmd-raw">檢視原始語法</button>
+          </h3>
+          <div class="mermaid-shell">
+            <div class="mermaid-svg-box"><span class="panel-caption">圖表渲染中…</span></div>
+            <pre class="mermaid-raw-pre hidden">${escapeHtml(ed.mermaid_diagram)}</pre>
+          </div>
+        </div>`
+      : "";
+
+    const actionsHtml = acts.length
+      ? `
+        <div class="alchemy-block">
+          <h3 class="alchemy-sec-title">⚡ 生活微行動清單（可點擊勾選追蹤）</h3>
+          <ul class="micro-actions-list">
+            ${acts.map((act, idx) => {
+              const key = `${ACTION_CHECK_PREFIX}${conv.id}_${idx}`;
+              const checked = (() => { try { return localStorage.getItem(key) === "1"; } catch { return false; } })();
+              return `
+                <li>
+                  <label class="micro-action-item${checked ? " checked" : ""}">
+                    <input type="checkbox" data-act-key="${escapeHtml(key)}" ${checked ? "checked" : ""} />
+                    <span>${escapeHtml(act)}</span>
+                  </label>
+                </li>`;
+            }).join("")}
+          </ul>
+        </div>`
+      : "";
+
+    hostEl.innerHTML = `
+      <section class="alchemy-bookplate" id="alchemy-section" aria-label="AI 知識煉金手札">
+        <div class="alchemy-header">
+          <div class="alchemy-title-group">
+            <div class="score-ring" title="AI 知識價值評分 ${sc.value}/10">
+              <strong>${escapeHtml(sc.value)}</strong>
+              <span>/ 10</span>
+            </div>
+            <div>
+              <div class="alchemy-eyebrow">🧪 AI 知識煉金手札 · KNOWLEDGE ALCHEMY</div>
+              <p class="alchemy-comment">${escapeHtml(sc.comment || "")}</p>
+            </div>
+          </div>
+          <span class="alchemy-model-tag">${escapeHtml(ed.model || "gemini-3.5-flash-lite")}</span>
+        </div>
+
+        <div class="alchemy-block">
+          <h3 class="alchemy-sec-title">🔍 三維證據稽核（客觀事實／主觀推論／潛在盲點）</h3>
+          <div class="audit-grid">
+            <div class="audit-col col-facts"><h4>✅ 客觀事實</h4><ul>${mkList(ev.facts)}</ul></div>
+            <div class="audit-col col-inferences"><h4>💭 主觀推論</h4><ul>${mkList(ev.inferences)}</ul></div>
+            <div class="audit-col col-blinds"><h4>⚠️ 潛在盲點</h4><ul>${mkList(ev.blind_spots)}</ul></div>
+          </div>
+        </div>
+
+        <div class="alchemy-block">
+          <h3 class="alchemy-sec-title">🔗 邏輯推理鏈（前提 → 證據 → 推理 → 結論）</h3>
+          <div class="logic-chain">
+            <div class="logic-step"><span class="logic-step-lbl">01 前提 PREMISE</span><p>${escapeHtml(lc.premise || "")}</p></div>
+            <div class="logic-step"><span class="logic-step-lbl">02 依據 EVIDENCE</span><p>${escapeHtml(lc.evidence || "")}</p></div>
+            <div class="logic-step"><span class="logic-step-lbl">03 推理 REASONING</span><p>${escapeHtml(lc.reasoning || "")}</p></div>
+            <div class="logic-step"><span class="logic-step-lbl">04 結論 CONCLUSION</span><p>${escapeHtml(lc.conclusion || "")}</p></div>
+          </div>
+        </div>
+
+        ${tblHtml}
+        ${mermaidHtml}
+
+        <div class="alchemy-block">
+          <h3 class="alchemy-sec-title">🧭 立體思維透視（高度／廣度／深度）</h3>
+          <div class="thinking-grid">
+            <div class="thinking-card"><h4>🏔️ 高度 · 戰略格局</h4><p>${escapeHtml(t3.altitude || "")}</p></div>
+            <div class="thinking-card"><h4>🌐 廣度 · 跨界連結</h4><p>${escapeHtml(t3.breadth || "")}</p></div>
+            <div class="thinking-card"><h4>🔬 深度 · 本質拆解</h4><p>${escapeHtml(t3.depth || "")}</p></div>
+          </div>
+        </div>
+
+        ${actionsHtml}
+      </section>
+      <h3 class="section-transcript-label" id="transcript-start">💬 原始完整對話逐字紀錄</h3>
+    `;
+
+    // Wire micro-action checkboxes
+    hostEl.querySelectorAll("[data-act-key]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const k = chk.getAttribute("data-act-key");
+        chk.closest(".micro-action-item").classList.toggle("checked", chk.checked);
+        try { localStorage.setItem(k, chk.checked ? "1" : "0"); } catch {}
+      });
+    });
+
+    // Wire Mermaid raw toggle
+    const rawBtn = hostEl.querySelector(".btn-toggle-mmd-raw");
+    if (rawBtn) {
+      rawBtn.addEventListener("click", () => {
+        const pre = hostEl.querySelector(".mermaid-raw-pre");
+        const isHidden = pre.classList.toggle("hidden");
+        rawBtn.textContent = isHidden ? "檢視原始語法" : "隱藏原始語法";
+      });
+    }
+
+    if (ed.mermaid_diagram) {
+      renderMermaidInside(hostEl, ed.mermaid_diagram);
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // True Full-Page Hardcover E-Book Reader (Single + Entire Day Continuous Mode)
   // ---------------------------------------------------------------------------
 
   function renderTurnCard(m, turnNum, sourceLabel, fallbackTime, anchorId) {
@@ -917,6 +1057,7 @@
       <span class="tag tag-src-${escapeHtml(conv.source)}">${escapeHtml(conv.source_label)}</span>
       <span class="tag tag-cat">${escapeHtml(conv.category)}</span>
       <span class="tag tag-time">${escapeHtml(conv.project)}</span>
+      ${hasEnriched(conv) ? `<span class="tag tag-alchemy">🧪 AI 煉金 ${conv.enriched_data.score.value}/10</span>` : ""}
     `;
     $("reader-title").textContent = conv.title;
 
@@ -935,11 +1076,26 @@
 
     populateSidebarLinksAndTopics(conv.links || [], conv.topics || []);
 
+    const hasBookplate = renderAlchemyBookplate(conv, $("reader-alchemy-host"));
     const bodyEl = $("reader-body");
     const tocEl = $("sidebar-toc");
-    $("sidebar-toc-heading").textContent = "📑 對話回合跳轉";
+    $("sidebar-toc-heading").textContent = "📑 閱讀快速跳轉";
     bodyEl.innerHTML = "";
     tocEl.innerHTML = "";
+
+    if (hasBookplate) {
+      const liA = document.createElement("li");
+      const btnA = document.createElement("button");
+      btnA.type = "button";
+      btnA.className = "toc-btn toc-alchemy";
+      btnA.textContent = `🧪 AI 知識煉金手札 (${conv.enriched_data.score.value}/10)`;
+      btnA.addEventListener("click", () => {
+        $("alchemy-section").scrollIntoView({ behavior: "smooth", block: "start" });
+        $("reader-sidebar").classList.remove("mobile-open");
+      });
+      liA.appendChild(btnA);
+      tocEl.appendChild(liA);
+    }
 
     const msgs = conv.messages && conv.messages.length ? conv.messages : [
       { role: "assistant", time: conv.time, text: conv.summary || "（此對話僅含摘要）" },
@@ -948,12 +1104,11 @@
     msgs.forEach((m, mIdx) => {
       const anchor = `turn-${mIdx}`;
       bodyEl.appendChild(renderTurnCard(m, mIdx + 1, conv.source_label, conv.time, anchor));
-
       const li = document.createElement("li");
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "toc-btn";
-      const snippet = (m.text || "").replace(/\s+/g, " ").slice(0, 36);
+      const snippet = (m.text || "").replace(/\s+/g, " ").slice(0, 34);
       btn.textContent = `${m.role === "user" ? "❓" : "✦"} #${mIdx + 1} ${snippet}`;
       btn.addEventListener("click", () => {
         const target = $(anchor);
@@ -976,11 +1131,11 @@
     if (!dayConvs || !dayConvs.length) return;
     state.readerMode = "daily";
     state.readerDayDate = isoDate;
-    // Chronological order within the day (earliest -> latest) for natural diary reading
     const ordered = dayConvs.slice().sort((a, b) => (a.updated_at || "").localeCompare(b.updated_at || ""));
     state.readerDayConvs = ordered;
 
     $("reader-nav-group").classList.add("hidden");
+    $("reader-alchemy-host").innerHTML = "";
     $("reader-crumb").textContent = `當日全頁連續閱讀 · ${isoDate} · 共 ${ordered.length} 篇`;
 
     const totalTurns = ordered.reduce((acc, c) => acc + (c.turn_count || 0), 0);
@@ -989,7 +1144,6 @@
     $("reader-title").textContent = `${formatDateZh(isoDate)}（${weekday}）全部 Gemini 對話紀錄`;
     $("reader-meta").innerHTML = `<span>共 ${ordered.length} 篇對話</span><span>合計 ${totalTurns} 輪問答</span>`;
 
-    // Aggregate all links & topics of the day
     const allLinksMap = new Map();
     const allTopicsSet = new Set();
     ordered.forEach((c) => {
@@ -1010,10 +1164,16 @@
       divider.className = "daily-conv-divider";
       divider.id = convAnchor;
       divider.innerHTML = `
-        <h2>${cIdx + 1}. ${escapeHtml(conv.title)}</h2>
+        <h2>${cIdx + 1}. ${escapeHtml(conv.title)}${hasEnriched(conv) ? ` <span class="tag tag-alchemy">🧪 ${conv.enriched_data.score.value}/10</span>` : ""}</h2>
         <div class="daily-conv-sub">${escapeHtml(conv.time)} · ${escapeHtml(conv.source_label)} · ${escapeHtml(conv.category)} · ${conv.turn_count || 0} 輪</div>
       `;
       bodyEl.appendChild(divider);
+
+      if (hasEnriched(conv)) {
+        const miniHost = document.createElement("div");
+        renderAlchemyBookplate(conv, miniHost);
+        bodyEl.appendChild(miniHost);
+      }
 
       const li = document.createElement("li");
       const btn = document.createElement("button");
@@ -1054,9 +1214,34 @@
       `- **來源**：${conv.source_label} ｜ **分類**：${conv.category}`,
       conv.topics && conv.topics.length ? `- **主題標籤**：${conv.topics.join("、")}` : "",
       "",
-      "---",
-      "",
     ].filter((x) => x !== "");
+
+    if (hasEnriched(conv)) {
+      const ed = conv.enriched_data;
+      lines.push(
+        `## 🧪 AI 知識煉金（${ed.score.value}/10）`,
+        "",
+        `> ${ed.score.comment}`,
+        "",
+        `- **前提 → 依據 → 推理 → 結論**：${ed.logic_chain.premise} → ${ed.logic_chain.evidence} → ${ed.logic_chain.reasoning} → ${ed.logic_chain.conclusion}`,
+        `- **高度**：${ed.thinking_3d.altitude}`,
+        `- **廣度**：${ed.thinking_3d.breadth}`,
+        `- **深度**：${ed.thinking_3d.depth}`,
+        "",
+        "### 生活微行動",
+        ...(ed.micro_actions || []).map((a) => `- [ ] ${a}`),
+        "",
+        "```mermaid",
+        ed.mermaid_diagram || "",
+        "```",
+        "",
+        "---",
+        ""
+      );
+    } else {
+      lines.push("---", "");
+    }
+
     for (const m of conv.messages || []) {
       const who = m.role === "user" ? "### 我的提問" : `### ${conv.source_label} 回覆`;
       lines.push(`${who}${m.time ? ` (${m.time})` : ""}`, "", m.text || "", "");
@@ -1086,7 +1271,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Event Binding
+  // Event Wiring
   // ---------------------------------------------------------------------------
 
   function bindEvents() {
@@ -1105,7 +1290,6 @@
 
     $("btn-lock").addEventListener("click", lockVault);
 
-    // Collapsible Word Cloud & Heatmap toggles
     const togglePanel = (panelId, btnId) => {
       const hidden = $(panelId).classList.toggle("hidden");
       $(btnId).classList.toggle("active-toggle", !hidden);
@@ -1115,7 +1299,6 @@
     $("btn-toggle-heatmap").addEventListener("click", () => togglePanel("heatmap-panel", "btn-toggle-heatmap"));
     $("btn-collapse-heatmap").addEventListener("click", () => togglePanel("heatmap-panel", "btn-toggle-heatmap"));
 
-    // Search
     $("search-input").addEventListener("input", (e) => {
       state.query = e.target.value;
       $("btn-clear-search").classList.toggle("hidden", !state.query);
@@ -1128,7 +1311,6 @@
       applyFiltersAndRender();
     });
 
-    // View tabs
     document.querySelectorAll(".view-tab").forEach((tab) => {
       tab.addEventListener("click", () => {
         document.querySelectorAll(".view-tab").forEach((t) => {
@@ -1142,7 +1324,6 @@
       });
     });
 
-    // Period granularity tabs (全部 / 每週 / 每月 / 每季 / 每半年 / 每年)
     document.querySelectorAll("#period-tabs .ptab").forEach((tab) => {
       tab.addEventListener("click", () => {
         document.querySelectorAll("#period-tabs .ptab").forEach((t) => t.classList.remove("active"));
@@ -1159,7 +1340,6 @@
       syncPeriodNavButtons();
       applyFiltersAndRender();
     });
-
     $("btn-period-prev").addEventListener("click", () => {
       const idx = state.availablePeriods.indexOf(state.periodValue);
       if (idx >= 0 && idx < state.availablePeriods.length - 1) {
@@ -1169,7 +1349,6 @@
         applyFiltersAndRender();
       }
     });
-
     $("btn-period-next").addEventListener("click", () => {
       const idx = state.availablePeriods.indexOf(state.periodValue);
       if (idx > 0) {
@@ -1180,7 +1359,6 @@
       }
     });
 
-    // Source pills
     document.querySelectorAll("#source-pills .pill").forEach((pill) => {
       pill.addEventListener("click", () => {
         document.querySelectorAll("#source-pills .pill").forEach((p) => p.classList.remove("active"));
@@ -1194,25 +1372,22 @@
     $("filter-slot").addEventListener("change", (e) => { state.slot = e.target.value; applyFiltersAndRender(); });
     $("sort-order").addEventListener("change", (e) => { state.sort = e.target.value; applyFiltersAndRender(); });
     $("chk-only-links").addEventListener("change", (e) => { state.onlyLinks = e.target.checked; applyFiltersAndRender(); });
+    $("chk-only-enriched").addEventListener("change", (e) => { state.onlyEnriched = e.target.checked; applyFiltersAndRender(); });
 
     $("active-topic-chip").addEventListener("click", () => { state.selectedTopic = null; applyFiltersAndRender(); });
     $("active-date-chip").addEventListener("click", () => { state.selectedDate = null; renderHeatmap(); applyFiltersAndRender(); });
 
     $("btn-reset-filters").addEventListener("click", () => {
-      state.source = "all";
-      state.category = "all";
-      state.slot = "all";
-      state.onlyLinks = false;
-      state.periodGranularity = "all";
-      state.periodValue = "all";
-      state.selectedTopic = null;
-      state.selectedDate = null;
-      state.query = "";
+      state.source = "all"; state.category = "all"; state.slot = "all";
+      state.onlyLinks = false; state.onlyEnriched = false;
+      state.periodGranularity = "all"; state.periodValue = "all";
+      state.selectedTopic = null; state.selectedDate = null; state.query = "";
       $("search-input").value = "";
       $("btn-clear-search").classList.add("hidden");
       $("filter-category").value = "all";
       $("filter-slot").value = "all";
       $("chk-only-links").checked = false;
+      $("chk-only-enriched").checked = false;
       document.querySelectorAll("#source-pills .pill").forEach((p) => p.classList.toggle("active", p.dataset.source === "all"));
       document.querySelectorAll("#period-tabs .ptab").forEach((t) => t.classList.toggle("active", t.dataset.granularity === "all"));
       rebuildPeriodSelector();
@@ -1220,30 +1395,15 @@
       applyFiltersAndRender();
     });
 
-    // Full-page reader controls
     $("btn-close-reader").addEventListener("click", closeReader);
     $("btn-prev-conv").addEventListener("click", () => openFullPageReader(state.currentConvIndex - 1));
     $("btn-next-conv").addEventListener("click", () => openFullPageReader(state.currentConvIndex + 1));
 
     $("btn-toggle-sidebar").addEventListener("click", () => {
-      if (window.innerWidth <= 960) {
-        $("reader-sidebar").classList.toggle("mobile-open");
-      } else {
-        $("reader-sidebar").classList.toggle("hidden");
-      }
+      if (window.innerWidth <= 960) $("reader-sidebar").classList.toggle("mobile-open");
+      else $("reader-sidebar").classList.toggle("hidden");
     });
 
-    const applyFontSize = () => {
-      document.documentElement.style.setProperty("--reader-font-size", `${state.readerFontSize}px`);
-    };
-    $("btn-font-dec").addEventListener("click", () => {
-      state.readerFontSize = Math.max(13, state.readerFontSize - 1);
-      applyFontSize();
-    });
-    $("btn-font-inc").addEventListener("click", () => {
-      state.readerFontSize = Math.min(22, state.readerFontSize + 1);
-      applyFontSize();
-    });
     $("btn-width-toggle").addEventListener("click", () => {
       state.readerWide = !state.readerWide;
       $("reader-article").classList.toggle("wide-mode", state.readerWide);
@@ -1252,7 +1412,7 @@
 
     $("btn-copy-conv").addEventListener("click", () => {
       const md = getActiveReaderMarkdown();
-      if (md) navigator.clipboard.writeText(md).then(() => showToast("已複製完整 Markdown"));
+      if (md) navigator.clipboard.writeText(md).then(() => showToast("已複製完整 Markdown（含 AI 知識煉金）"));
     });
 
     $("btn-dl-conv").addEventListener("click", () => {
@@ -1274,11 +1434,9 @@
       showToast(`已匯出 ${state.filtered.length} 筆對話`);
     });
 
-    // Change password modal
     const closePwModal = () => $("pw-modal-backdrop").classList.add("hidden");
     $("btn-change-pw").addEventListener("click", () => {
-      $("new-pw-1").value = "";
-      $("new-pw-2").value = "";
+      $("new-pw-1").value = ""; $("new-pw-2").value = "";
       $("reencrypt-msg").classList.add("hidden");
       $("pw-modal-backdrop").classList.remove("hidden");
     });
@@ -1289,11 +1447,7 @@
       const p1 = $("new-pw-1").value;
       const p2 = $("new-pw-2").value;
       const msg = $("reencrypt-msg");
-      if (p1 !== p2) {
-        msg.textContent = "兩次輸入的新密碼不一致。";
-        msg.classList.remove("hidden");
-        return;
-      }
+      if (p1 !== p2) { msg.textContent = "兩次輸入的新密碼不一致。"; msg.classList.remove("hidden"); return; }
       msg.classList.add("hidden");
       try {
         const newEnv = await encryptArchiveObject(state.archive, p1);
@@ -1306,7 +1460,6 @@
       }
     });
 
-    // Keyboard navigation in Full-Page Reader
     document.addEventListener("keydown", (e) => {
       if ($("reader-page").classList.contains("hidden")) return;
       if (e.key === "Escape") closeReader();
@@ -1318,7 +1471,7 @@
   }
 
   async function init() {
-    initTheme();
+    initThemeAndTypography();
     bindEvents();
     try {
       await loadPublicData();

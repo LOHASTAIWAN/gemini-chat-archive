@@ -1451,6 +1451,9 @@ def merge_records(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]
 
         if not merged.get("drive_url") and old.get("drive_url"):
             merged["drive_url"] = old["drive_url"]
+        # Always preserve already-generated AI knowledge alchemy data across re-syncs
+        if not merged.get("enriched_data") and isinstance(old.get("enriched_data"), dict):
+            merged["enriched_data"] = old["enriched_data"]
         by_id[rid] = merged
 
     result = list(by_id.values())
@@ -1561,11 +1564,14 @@ def build_public_manifest(records: list[dict[str, Any]], enc_size_bytes: int) ->
     date_counts: Counter[str] = Counter()
     source_counts: Counter[str] = Counter()
     total_turns = 0
+    enriched_count = 0
     for r in records:
         if r.get("date"):
             date_counts[r["date"]] += 1
         source_counts[r.get("source", "other")] += 1
         total_turns += int(r.get("turn_count", 0))
+        if isinstance(r.get("enriched_data"), dict) and r["enriched_data"].get("score"):
+            enriched_count += 1
 
     dates_sorted = sorted(date_counts.keys())
     return {
@@ -1583,6 +1589,7 @@ def build_public_manifest(records: list[dict[str, Any]], enc_size_bytes: int) ->
         "stats": {
             "total_conversations": len(records),
             "total_turns": total_turns,
+            "enriched_conversations": enriched_count,
             "active_days": len(date_counts),
             "date_range": {
                 "earliest": dates_sorted[0] if dates_sorted else None,
@@ -1603,7 +1610,7 @@ def audit_repo_zero_plaintext(repo_root: Path) -> list[str]:
 
     if manifest_path.exists():
         m = json.loads(manifest_path.read_text(encoding="utf-8"))
-        forbidden_keys = {"conversations", "messages", "title", "titles", "summary", "project", "projects", "user_body"}
+        forbidden_keys = {"conversations", "messages", "title", "titles", "summary", "project", "projects", "user_body", "enriched_data"}
         found = forbidden_keys.intersection(set(m.keys()))
         if found:
             errors.append(f"manifest.json contains forbidden plaintext keys: {found}")

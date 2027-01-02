@@ -365,6 +365,8 @@ def main() -> int:
     parser.add_argument("--max-conv-mb", type=float, default=12.0)
     parser.add_argument("--skip-takeout", action="store_true", help="Skip downloading root Takeout folder (preserves existing merged Takeout records)")
     parser.add_argument("--merge-existing", action="store_true", default=True)
+    parser.add_argument("--skip-enrich", action="store_true", help="Skip AI knowledge alchemy enrichment step")
+    parser.add_argument("--enrich-limit", type=int, default=15, help="Max new conversations to enrich per sync run (default: 15)")
     args = parser.parse_args()
 
     password = os.environ.get("ARCHIVE_PASSWORD", "").strip()
@@ -420,6 +422,25 @@ def main() -> int:
             cmd.append("--merge-existing")
 
         subprocess.run(cmd, check=True)
+
+        enrich_script = args.repo_root / "scripts" / "enrich_knowledge.py"
+        if not args.skip_enrich and enrich_script.exists():
+            if os.environ.get("GEMINI_API_KEY", "").strip():
+                subprocess.run(
+                    [
+                        sys.executable,
+                        str(enrich_script),
+                        "--output-dir",
+                        str(args.repo_root / "data"),
+                        "--limit",
+                        str(args.enrich_limit),
+                    ],
+                    cwd=str(args.repo_root),
+                    check=False,
+                )
+            else:
+                print("[sync] GEMINI_API_KEY not set; skipping AI knowledge enrichment (schedule unaffected).")
+
         subprocess.run(
             [sys.executable, str(args.repo_root / "scripts" / "build_archive.py"), "--audit"],
             cwd=str(args.repo_root),

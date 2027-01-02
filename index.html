@@ -1,29 +1,38 @@
 <!DOCTYPE html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-theme="sepia">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Gemini 對話時間軸年鑑｜LOHASTAIWAN 私人加密彙整庫</title>
-  <meta name="description" content="每日晚上 10:00 自動彙整檢視所有 Gemini 與 Antigravity 對話紀錄，支援每週／每月／每季／每半年／每年主題文字雲與全頁閱讀，前端 AES-256-GCM 加密保護。" />
+  <title>Gemini 對話時間軸年鑑｜LOHASTAIWAN 私人加密精裝電子書庫</title>
+  <meta name="description" content="每日晚上 10:00 自動彙整檢視所有 Gemini 與 Antigravity 對話紀錄，結合 AI 知識煉金、主題文字雲與精裝護眼電子書閱讀器，前端 AES-256-GCM 加密保護。" />
   <meta name="robots" content="noindex, nofollow" />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231a1816'/%3E%3Cpath d='M16 7l2.6 6.4L25 16l-6.4 2.6L16 25l-2.6-6.4L7 16l6.4-2.6z' fill='%23c84b2c'/%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232a231c'/%3E%3Cpath d='M16 7l2.6 6.4L25 16l-6.4 2.6L16 25l-2.6-6.4L7 16l6.4-2.6z' fill='%23b84226'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@600;700;900&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js" defer></script>
   <script>
     (function () {
       try {
         var saved = localStorage.getItem('gemini_archive_theme');
-        if (saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-          document.documentElement.setAttribute('data-theme', 'dark');
+        if (saved === 'sepia' || saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else {
+          document.documentElement.setAttribute('data-theme', 'sepia');
+        }
+        var sz = localStorage.getItem('gemini_archive_fontsize');
+        if (sz === 'md' || sz === 'lg' || sz === 'xl') {
+          document.documentElement.setAttribute('data-fontsize', sz);
+        } else {
+          document.documentElement.setAttribute('data-fontsize', 'md');
         }
       } catch (e) {}
     })();
   </script>
 </head>
 <body>
-  <!-- Ultra-Compact Top Navigation Bar -->
+  <!-- Ultra-Compact Top Navigation Bar (46px) -->
   <header class="topbar">
     <div class="container topbar-inner">
       <div class="topbar-left">
@@ -35,6 +44,7 @@
           <span class="kpi-chip"><strong class="mono" id="kpi-total">0</strong> 篇</span>
           <span class="kpi-chip"><strong class="mono" id="kpi-turns">0</strong> 輪</span>
           <span class="kpi-chip"><strong class="mono" id="kpi-days">0</strong> 天</span>
+          <span class="kpi-chip kpi-chip-alchemy hidden" id="kpi-enriched-wrap">🧪 <strong class="mono" id="kpi-enriched">0</strong> 煉金</span>
           <span class="kpi-chip kpi-chip-muted">Antigravity <strong class="mono" id="kpi-agy">0</strong> · Gemini <strong class="mono" id="kpi-gem">0</strong></span>
         </div>
       </div>
@@ -49,14 +59,17 @@
         <button type="button" class="btn btn-xs btn-ghost hidden" id="btn-export-md" title="匯出目前篩選結果為 Markdown">匯出 MD</button>
         <button type="button" class="btn btn-xs btn-ghost hidden" id="btn-change-pw" title="本機變更密碼重新加密">改密碼</button>
         <button type="button" class="btn btn-xs btn-danger-ghost hidden" id="btn-lock" title="立即上鎖並清除記憶體">上鎖</button>
-        <button type="button" class="btn btn-xs btn-outline" id="btn-theme-toggle" aria-label="切換深淺主題">
-          <span id="theme-toggle-label">深色</span>
-        </button>
+        <!-- 3 Eye-Care Reading Themes -->
+        <div class="segmented-ctrl theme-switcher" role="group" aria-label="護眼閱讀主題">
+          <button type="button" class="seg-btn" data-set-theme="sepia" title="暖心米白紙張（預設）">米紙</button>
+          <button type="button" class="seg-btn" data-set-theme="light" title="純淨白">純白</button>
+          <button type="button" class="seg-btn" data-set-theme="dark" title="夜間暗黑模式">夜間</button>
+        </div>
       </div>
     </div>
   </header>
 
-  <!-- Vault Lock Screen (Shown before AES-256-GCM decryption) -->
+  <!-- Vault Lock Screen (Zero-Knowledge AES-256-GCM) -->
   <section class="vault-screen" id="vault-screen" aria-labelledby="vault-title">
     <div class="vault-card">
       <div class="vault-eyebrow">
@@ -65,7 +78,7 @@
       </div>
       <h1 id="vault-title" class="vault-title">Gemini 個人對話時間軸年鑑</h1>
       <p class="vault-desc">
-        GitHub 公開庫僅存放高強度加密密文（PBKDF2-SHA256 210k + AES-256-GCM）。輸入密碼後於瀏覽器本機即時解密。
+        精裝電子書閱讀體驗 × AI 知識煉金手札 × 動態主題文字雲。GitHub 公開庫僅存 AES-256-GCM 密文，輸入密碼後於瀏覽器本機即時解密。
       </p>
 
       <div class="vault-stats" aria-label="公開加密統計摘要">
@@ -78,7 +91,7 @@
           <strong class="stat-num mono" id="vault-total-turns">—</strong>
         </div>
         <div class="vault-stat">
-          <span class="stat-label">活躍天數</span>
+          <span class="stat-label">活躍天數 / 已煉金</span>
           <strong class="stat-num mono" id="vault-active-days">—</strong>
         </div>
         <div class="vault-stat">
@@ -97,7 +110,7 @@
           <input type="checkbox" id="chk-remember-session" checked />
           <span>本分頁暫存解鎖狀態（關閉分頁即自動清除）</span>
         </label>
-        <button type="submit" class="btn btn-primary btn-unlock" id="btn-unlock">解鎖並載入全部對話紀錄</button>
+        <button type="submit" class="btn btn-primary btn-unlock" id="btn-unlock">解鎖並開啟精裝閱讀庫</button>
         <p class="vault-error hidden" id="vault-error" role="alert"></p>
       </form>
 
@@ -108,15 +121,14 @@
     </div>
   </section>
 
-  <!-- Main Unlocked Workspace (Compact Header -> Immediate Timeline) -->
+  <!-- Main Unlocked Workspace -->
   <main class="container workspace hidden" id="workspace">
     <!-- Compact Unified Filter & Period Strip -->
     <section class="compact-toolbar" aria-label="搜尋、時間維度與分類篩選">
-      <!-- Row 1: Search + View Mode + Source -->
       <div class="tb-row">
         <div class="search-wrap">
           <span class="search-icon" aria-hidden="true">⌕</span>
-          <input type="search" id="search-input" class="search-input" placeholder="全文檢索主題、文章連結或對話內容…" />
+          <input type="search" id="search-input" class="search-input" placeholder="全文檢索主題、文章連結、知識煉金或對話內容…" />
           <button type="button" class="search-clear hidden" id="btn-clear-search" aria-label="清除搜尋">✕</button>
         </div>
 
@@ -135,7 +147,6 @@
         </div>
       </div>
 
-      <!-- Row 2: Period Granularity (每週/每月/每季/每半年/每年) + Period Navigator + Secondary Filters -->
       <div class="tb-row tb-row-secondary">
         <div class="period-bar" aria-label="時間區段維度">
           <div class="period-tabs" id="period-tabs" role="tablist">
@@ -169,15 +180,19 @@
             <option value="newest">最新優先</option>
             <option value="oldest">最舊優先</option>
             <option value="turns">輪數最多</option>
+            <option value="score">煉金高分優先</option>
           </select>
           <label class="toggle-chip" title="只顯示包含文章或外部網頁連結的對話">
             <input type="checkbox" id="chk-only-links" />
             <span>🔗 含連結</span>
           </label>
+          <label class="toggle-chip" title="只顯示已完成 AI 知識煉金的對話">
+            <input type="checkbox" id="chk-only-enriched" />
+            <span>🧪 已煉金</span>
+          </label>
         </div>
       </div>
 
-      <!-- Compact Active Status Line -->
       <div class="result-bar">
         <div class="result-left">
           <span id="result-summary">載入中…</span>
@@ -188,7 +203,7 @@
       </div>
     </section>
 
-    <!-- Collapsible Topic Word Cloud Panel (Dynamic per Selected Period) -->
+    <!-- Collapsible Topic Word Cloud Panel -->
     <section class="compact-panel" id="wordcloud-panel" aria-labelledby="cloud-heading">
       <div class="panel-head-slim">
         <div class="panel-head-left">
@@ -200,7 +215,7 @@
       <div class="wordcloud-box" id="wordcloud-box" role="list" aria-label="該時間段熱門主題文字雲"></div>
     </section>
 
-    <!-- Collapsible Activity Calendar Heatmap (Collapsed by default to save top space) -->
+    <!-- Collapsible Activity Calendar Heatmap (Collapsed by default) -->
     <section class="compact-panel hidden" id="heatmap-panel" aria-labelledby="heatmap-heading">
       <div class="panel-head-slim">
         <div class="panel-head-left">
@@ -225,7 +240,7 @@
     <section id="archive-content" class="archive-content" aria-live="polite"></section>
   </main>
 
-  <!-- Full-Page Editorial Reader View (100vw x 100vh) -->
+  <!-- Full-Page Hardcover E-Book Reader (100vw x 100vh) -->
   <section class="fullpage-reader hidden" id="reader-page" role="dialog" aria-modal="true" aria-labelledby="reader-title">
     <header class="reader-topbar">
       <div class="reader-topbar-left">
@@ -238,8 +253,18 @@
       </div>
       <div class="reader-topbar-right">
         <button type="button" class="btn btn-xs btn-ghost" id="btn-toggle-sidebar" title="顯示或隱藏左側目錄與連結欄">📑 目錄</button>
-        <button type="button" class="btn btn-xs btn-ghost" id="btn-font-dec" title="縮小字體">A-</button>
-        <button type="button" class="btn btn-xs btn-ghost" id="btn-font-inc" title="放大字體">A+</button>
+        <!-- 3-Tier Chinese E-Book Font Size -->
+        <div class="segmented-ctrl" role="group" aria-label="閱讀字級">
+          <button type="button" class="seg-btn" data-set-fontsize="md">標準</button>
+          <button type="button" class="seg-btn" data-set-fontsize="lg">大</button>
+          <button type="button" class="seg-btn" data-set-fontsize="xl">特大</button>
+        </div>
+        <!-- 3 Eye-Care Reading Themes synced in Reader -->
+        <div class="segmented-ctrl theme-switcher" role="group" aria-label="閱讀主題">
+          <button type="button" class="seg-btn" data-set-theme="sepia">米紙</button>
+          <button type="button" class="seg-btn" data-set-theme="light">純白</button>
+          <button type="button" class="seg-btn" data-set-theme="dark">夜間</button>
+        </div>
         <button type="button" class="btn btn-xs btn-ghost" id="btn-width-toggle" title="切換適中欄寬／全寬閱讀">全寬</button>
         <button type="button" class="btn btn-xs btn-outline" id="btn-copy-conv">複製 MD</button>
         <button type="button" class="btn btn-xs btn-outline" id="btn-dl-conv">下載 .md</button>
@@ -258,12 +283,12 @@
           <div class="sidebar-topics" id="sidebar-topics"></div>
         </div>
         <div class="sidebar-section">
-          <h3 class="sidebar-title" id="sidebar-toc-heading">📑 對話快速跳轉</h3>
+          <h3 class="sidebar-title" id="sidebar-toc-heading">📑 閱讀快速跳轉</h3>
           <ul class="sidebar-toc" id="sidebar-toc"></ul>
         </div>
       </aside>
 
-      <!-- Main Full-Page Reading Canvas -->
+      <!-- Main Full-Page Hardcover E-Book Canvas -->
       <article class="reader-canvas" id="reader-canvas">
         <div class="reader-article" id="reader-article">
           <div class="reader-hero">
@@ -271,6 +296,9 @@
             <h1 id="reader-title" class="reader-title"></h1>
             <div class="reader-meta mono" id="reader-meta"></div>
           </div>
+          <!-- AI Knowledge Alchemy Bookplate (Rendered when enriched_data exists) -->
+          <div id="reader-alchemy-host"></div>
+          <!-- Full Original Conversation Body -->
           <div class="reader-body" id="reader-body"></div>
         </div>
       </article>
@@ -306,8 +334,8 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>© 2026 LOHASTAIWAN · Gemini &amp; Antigravity 私人加密對話年鑑</span>
-      <span>每日 22:00 (UTC+8) 自動排程彙整 · Zero-Knowledge AES-256-GCM</span>
+      <span>© 2026–2027 LOHASTAIWAN · Gemini &amp; Antigravity 私人加密精裝電子書庫</span>
+      <span>每日 22:00 (UTC+8) 自動彙整與 AI 知識煉金 · Zero-Knowledge AES-256-GCM</span>
     </div>
   </footer>
 

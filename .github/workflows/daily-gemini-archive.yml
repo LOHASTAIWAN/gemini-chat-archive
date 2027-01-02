@@ -40,11 +40,12 @@ jobs:
       - name: Install Python cryptography
         run: python3 -m pip install --quiet cryptography
 
-      - name: Syntax & WebCrypto AES-256-GCM Self-Test
+      - name: Syntax, WebCrypto & AI Alchemy Self-Test
         run: |
-          python3 -m py_compile scripts/build_archive.py scripts/sync_from_gdrive_cli.py
+          python3 -m py_compile scripts/build_archive.py scripts/sync_from_gdrive_cli.py scripts/enrich_knowledge.py
           node --check app.js
           python3 scripts/build_archive.py --self-test
+          python3 scripts/enrich_knowledge.py --self-test
 
       - name: Merge payload from Google Apps Script bridge (if triggered via repository_dispatch)
         if: github.event_name == 'repository_dispatch'
@@ -82,12 +83,24 @@ jobs:
             exit 0
           fi
           if [ -n "$GDRIVE_REFRESH_TOKEN" ] && [ -n "$GDRIVE_CLIENT_ID" ] && [ -n "$GDRIVE_CLIENT_SECRET" ]; then
-            python3 scripts/sync_from_gdrive_cli.py --repo-root "$PWD" --merge-existing
+            python3 scripts/sync_from_gdrive_cli.py --repo-root "$PWD" --merge-existing --skip-enrich
             echo "status=synced" >> "$GITHUB_OUTPUT"
           else
             echo "::warning::GDRIVE_REFRESH_TOKEN / GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET 尚未設定，雲端排程未從 Google Drive 拉取新資料（僅接受 GAS Bridge 推送與本機同步）。"
             echo "status=skipped_no_gdrive_oauth" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Incremental AI Knowledge Alchemy (if GEMINI_API_KEY secret is configured)
+        if: github.event.inputs.dry_run != 'true'
+        env:
+          ARCHIVE_PASSWORD: ${{ secrets.ARCHIVE_PASSWORD }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          if [ -z "$ARCHIVE_PASSWORD" ] || [ -z "$GEMINI_API_KEY" ]; then
+            echo "[info] GEMINI_API_KEY not configured in Repository Secrets; skipping AI Knowledge Alchemy."
+            exit 0
+          fi
+          python3 scripts/enrich_knowledge.py --output-dir data --limit 15
 
       - name: Strict Zero-Plaintext Security Audit
         run: python3 scripts/build_archive.py --audit
